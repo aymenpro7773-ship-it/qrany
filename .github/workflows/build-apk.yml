@@ -30,46 +30,57 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Configure Google Maven Central Mirror (Fix 429)
+      - name: Configure Google Maven Central Mirror (Keep Plugin Portal)
         run: |
           mkdir -p ~/.gradle/init.d
           cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
           def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
-          def rewriteRepos = { RepositoryHandler repos ->
+
+          def prependGoogleMirror = { RepositoryHandler repos, boolean ensurePortal ->
               repos.withType(MavenArtifactRepository).configureEach { r ->
                   def u = r.url?.toString() ?: ''
                   if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
                       r.url = uri(mirrorUrl)
                   }
               }
-          }
-          def prependMirror = { RepositoryHandler repos ->
-              rewriteRepos(repos)
+              if (ensurePortal && repos.isEmpty()) {
+                  repos.gradlePluginPortal()
+              }
               if (repos.findByName('GoogleCentralMirror') == null) {
                   def m = repos.maven {
                       name = 'GoogleCentralMirror'
                       url = uri(mirrorUrl)
+                      mavenContent { releasesOnly() }
                   }
                   repos.remove(m)
                   repos.addFirst(m)
               }
+              if (ensurePortal) {
+                  def hasPortal = repos.any { r ->
+                      (r instanceof MavenArtifactRepository) &&
+                      (r.url?.toString() ?: '').contains('plugins.gradle.org')
+                  }
+                  if (!hasPortal) {
+                      repos.gradlePluginPortal()
+                  }
+              }
           }
-          beforeSettings { settings ->
-              prependMirror(settings.pluginManagement.repositories)
-              prependMirror(settings.buildscript.repositories)
-          }
+
           settingsEvaluated { settings ->
-              prependMirror(settings.pluginManagement.repositories)
-              prependMirror(settings.buildscript.repositories)
+              prependGoogleMirror(settings.pluginManagement.repositories, true)
+              prependGoogleMirror(settings.buildscript.repositories, false)
               try {
-                  prependMirror(settings.dependencyResolutionManagement.repositories)
+                  prependGoogleMirror(settings.dependencyResolutionManagement.repositories, false)
               } catch (ignored) {}
           }
+
           allprojects {
               buildscript {
-                  rewriteRepos(repositories)
+                  prependGoogleMirror(repositories, false)
               }
-              rewriteRepos(repositories)
+              try {
+                  prependGoogleMirror(repositories, false)
+              } catch (ignored) {}
           }
           EOF
 
