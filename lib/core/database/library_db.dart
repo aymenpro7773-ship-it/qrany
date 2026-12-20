@@ -13,7 +13,7 @@ class LibraryDb {
   Future<Database> get database async {
     if (_db != null) return _db!;
     final docsDir = await getApplicationDocumentsDirectory();
-    final dbPath = p.join(docsDir.path, 'ayat_library_v2.db');
+    final dbPath = p.join(docsDir.path, 'ayat_library_v3.db');
     if (!await File(dbPath).exists()) {
       final data = await rootBundle.load('assets/db/ayat_library.db');
       final bytes =
@@ -32,17 +32,17 @@ class LibraryDb {
     final hadiths = Sqflite.firstIntValue(
             await db.rawQuery('SELECT COUNT(*) FROM hadiths')) ??
         0;
-    final seerah = Sqflite.firstIntValue(
-            await db.rawQuery('SELECT COUNT(*) FROM seerah_stations')) ??
+    final topics = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM quran_topics')) ??
         0;
-    final sahabah = Sqflite.firstIntValue(
-            await db.rawQuery('SELECT COUNT(*) FROM sahabah_stories')) ??
+    final chapters = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM prophet_chapters')) ??
         0;
     return {
       'ayahs': ayahs,
       'hadiths': hadiths,
-      'seerah': seerah,
-      'sahabah': sahabah,
+      'topics': topics,
+      'prophet_chapters': chapters,
     };
   }
 
@@ -94,7 +94,7 @@ class LibraryDb {
       FROM ayahs a
       JOIN surahs s ON s.id = a.surah_id
       WHERE a.text_clean LIKE ?
-      LIMIT 80
+      LIMIT 120
     ''', ['%$clean%']);
   }
 
@@ -114,23 +114,119 @@ class LibraryDb {
     return map;
   }
 
-  Future<Map<String, String>> getGharibForSurah(int surahId) async {
+  Future<List<Map<String, dynamic>>> getAyahsForMood(
+      String keywordsPipe, String featuredCsv) async {
     final db = await database;
-    final rows = await db.query(
-      'gharib_words',
-      where: 'surah_id = ?',
-      whereArgs: [surahId],
-    );
-    final map = <String, String>{};
-    for (final r in rows) {
-      map['${r['ayah_number']}|${r['word']}'] = r['meaning'] as String;
+    final results = <Map<String, dynamic>>[];
+    final seenIds = <int>{};
+
+    // 1. Featured ayahs first (format "94:5,94:6")
+    for (final pair in featuredCsv.split(',')) {
+      final parts = pair.trim().split(':');
+      if (parts.length == 2) {
+        final s = int.tryParse(parts[0]);
+        final a = int.tryParse(parts[1]);
+        if (s != null && a != null) {
+          final rows = await db.rawQuery('''
+            SELECT a.*, s.name AS surah_name
+            FROM ayahs a
+            JOIN surahs s ON s.id = a.surah_id
+            WHERE a.surah_id = ? AND a.ayah_number = ?
+          ''', [s, a]);
+          for (final r in rows) {
+            final id = r['id'] as int;
+            if (seenIds.add(id)) results.add(r);
+          }
+        }
+      }
     }
-    return map;
+
+    // 2. Dynamic search across ALL 6,236 ayahs using mood keywords
+    final kws = keywordsPipe
+        .split('|')
+        .map((k) => ArabicQuranMatcher.normalize(k))
+        .where((k) => k.length >= 2)
+        .toList();
+    if (kws.isNotEmpty) {
+      final whereClause = kws.map((_) => 'a.text_clean LIKE ?').join(' OR ');
+      final args = kws.map((k) => '%$k%').toList();
+      final rows = await db.rawQuery('''
+        SELECT a.*, s.name AS surah_name
+        FROM ayahs a
+        JOIN surahs s ON s.id = a.surah_id
+        WHERE $whereClause
+        LIMIT 120
+      ''', args);
+      for (final r in rows) {
+        final id = r['id'] as int;
+        if (seenIds.add(id)) results.add(r);
+      }
+    }
+    return results;
+  }
+
+  Future<List<Map<String, dynamic>>> getQuranTopics({String search = ''}) async {
+    final db = await database;
+    if (search.trim().isEmpty) {
+      return db.rawQuery('''
+        SELECT t.*, s.name AS surah_name, s.start_page AS surah_page
+        FROM quran_topics t
+        JOIN surahs s ON s.id = t.surah_id
+        ORDER BY t.id ASC
+        LIMIT 200
+      ''');
+    }
+    return db.rawQuery('''
+      SELECT t.*, s.name AS surah_name, s.start_page AS surah_page
+      FROM quran_topics t
+      JOIN surahs s ON s.id = t.surah_id
+      WHERE t.title LIKE ?
+      ORDER BY t.id ASC
+      LIMIT 150
+    ''', ['%${search.trim()}%']);
+  }
+
+  Future<List<Map<String, dynamic>>> getAsbabNuzul({String search = ''}) async {
+    final db = await database;
+    if (search.trim().isEmpty) {
+      return db.query('asbab_nuzul', orderBy: 'id ASC');
+    }
+    return db.query(
+      'asbab_nuzul',
+      where: 'text_ar LIKE ? OR category LIKE ?',
+      whereArgs: ['%$search%', '%$search%'],
+      orderBy: 'id ASC',
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getProphetsList() async {
+    final db = await database;
+    return db.rawQuery('''
+      SELECT prophet_id, prophet_name, prophet_order, COUNT(*) AS chapter_count
+      FROM prophet_chapters
+      GROUP BY prophet_id, prophet_name, prophet_order
+      ORDER BY prophet_order ASC
+    ''');
+  }
+
+  Future<List<Map<String, dynamic>>> getProphetChapters(String prophetId) async {
+    final db = await database;
+    return db.query(
+      'prophet_chapters',
+      where: 'prophet_id = ?',
+      whereArgs: [prophetId],
+      orderBy: 'chapter_num ASC',
+    );
   }
 
   Future<List<Map<String, dynamic>>> getNamesOfAllah() async {
     final db = await database;
     return db.query('names_of_allah', orderBy: 'id ASC');
+  }
+
+  Future<List<Map<String, dynamic>>> getPrayers() async {
+    final db = await database;
+    return db.query('prayers', orderBy: 'id ASC');
   }
 
   Future<List<Map<String, dynamic>>> getHadithBooksSummary() async {
