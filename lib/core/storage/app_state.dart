@@ -5,40 +5,33 @@ import '../theme/app_themes.dart';
 class AppState extends ChangeNotifier {
   SharedPreferences? _prefs;
 
-  // Theme & Fonts
   AppThemeId _themeId = AppThemeId.nabawiEmerald;
   String _uiFontId = 'cairo';
   String _quranFontId = 'scheherazade';
   double _quranFontSize = 24.0;
   bool _isTafsirMode = false;
 
-  // Wird (الورد اليومي)
   String _wirdGoal = '5 صفحات';
   int _wirdCurrentPage = 1;
-  int _wirdStreak = 3;
+  int _wirdStreak = 0;
   bool _wirdDoneToday = false;
 
-  // Notifications
   int _dailyNotifCount = 12;
   int _quietStartHour = 22;
   int _quietEndHour = 6;
 
-  // Hifz & Gamification
-  int _hifzPoints = 120;
-  int _recitedAyahs = 14;
+  int _hifzPoints = 0;
+  int _recitedAyahs = 0;
   List<String> _unlockedBadges = ['بداية مباركة'];
 
-  // Seerah & Sahabah
-  final Set<String> _readSeerahIds = {};
-  final Set<String> _readSahabahIds = {};
+  final Set<int> _readSeerahIds = {};
+  final Set<int> _readSahabahIds = {};
 
-  // Tasbih & Adhkar
   int _tasbihCount = 0;
-  int _totalTasbihLifetime = 33;
+  int _totalTasbihLifetime = 0;
   String _selectedDhikr = 'سبحان الله وبحمده';
-  final Map<String, int> _adhkarCounts = {};
+  final Map<String, int> _adhkarProgress = {};
 
-  // Getters
   AppThemeId get themeId => _themeId;
   AppThemePreset get currentTheme => AppThemes.byId(_themeId);
   String get uiFontId => _uiFontId;
@@ -59,27 +52,28 @@ class AppState extends ChangeNotifier {
   int get recitedAyahs => _recitedAyahs;
   List<String> get unlockedBadges => List.unmodifiable(_unlockedBadges);
 
-  Set<String> get readSeerahIds => Set.unmodifiable(_readSeerahIds);
-  Set<String> get readSahabahIds => Set.unmodifiable(_readSahabahIds);
+  Set<int> get readSeerahIds => Set.unmodifiable(_readSeerahIds);
+  Set<int> get readSahabahIds => Set.unmodifiable(_readSahabahIds);
 
   int get tasbihCount => _tasbihCount;
   int get totalTasbihLifetime => _totalTasbihLifetime;
   String get selectedDhikr => _selectedDhikr;
-  int adhkarRemaining(String id, int target) =>
-      (target - (_adhkarCounts[id] ?? 0)).clamp(0, target);
+
+  int adhkarRemaining(String key, int target) =>
+      (target - (_adhkarProgress[key] ?? 0)).clamp(0, target);
 
   String get userLevelTitle {
-    if (_hifzPoints >= 500) return 'حافظ متقن';
-    if (_hifzPoints >= 250) return 'مرابط في التلاوة';
-    if (_hifzPoints >= 100) return 'طالب تدبر';
+    if (_hifzPoints >= 1000) return 'حافظ متقن';
+    if (_hifzPoints >= 400) return 'مرابط في التلاوة';
+    if (_hifzPoints >= 150) return 'طالب تدبّر';
     return 'مبتدئ مبارك';
   }
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
-    final themeIndex = _prefs?.getInt('themeId') ?? 0;
-    if (themeIndex >= 0 && themeIndex < AppThemeId.values.length) {
-      _themeId = AppThemeId.values[themeIndex];
+    final tIdx = _prefs?.getInt('themeId') ?? 0;
+    if (tIdx >= 0 && tIdx < AppThemeId.values.length) {
+      _themeId = AppThemeId.values[tIdx];
     }
     _uiFontId = _prefs?.getString('uiFontId') ?? 'cairo';
     _quranFontId = _prefs?.getString('quranFontId') ?? 'scheherazade';
@@ -88,23 +82,25 @@ class AppState extends ChangeNotifier {
 
     _wirdGoal = _prefs?.getString('wirdGoal') ?? '5 صفحات';
     _wirdCurrentPage = _prefs?.getInt('wirdCurrentPage') ?? 1;
-    _wirdStreak = _prefs?.getInt('wirdStreak') ?? 3;
+    _wirdStreak = _prefs?.getInt('wirdStreak') ?? 0;
     _wirdDoneToday = _prefs?.getBool('wirdDoneToday') ?? false;
 
     _dailyNotifCount = _prefs?.getInt('dailyNotifCount') ?? 12;
     _quietStartHour = _prefs?.getInt('quietStartHour') ?? 22;
     _quietEndHour = _prefs?.getInt('quietEndHour') ?? 6;
 
-    _hifzPoints = _prefs?.getInt('hifzPoints') ?? 120;
-    _recitedAyahs = _prefs?.getInt('recitedAyahs') ?? 14;
+    _hifzPoints = _prefs?.getInt('hifzPoints') ?? 0;
+    _recitedAyahs = _prefs?.getInt('recitedAyahs') ?? 0;
     _unlockedBadges =
         _prefs?.getStringList('unlockedBadges') ?? ['بداية مباركة'];
 
-    _readSeerahIds.addAll(_prefs?.getStringList('readSeerahIds') ?? []);
-    _readSahabahIds.addAll(_prefs?.getStringList('readSahabahIds') ?? []);
+    _readSeerahIds.addAll(
+        (_prefs?.getStringList('readSeerahIds') ?? []).map(int.parse));
+    _readSahabahIds.addAll(
+        (_prefs?.getStringList('readSahabahIds') ?? []).map(int.parse));
 
     _tasbihCount = _prefs?.getInt('tasbihCount') ?? 0;
-    _totalTasbihLifetime = _prefs?.getInt('totalTasbihLifetime') ?? 33;
+    _totalTasbihLifetime = _prefs?.getInt('totalTasbihLifetime') ?? 0;
     _selectedDhikr = _prefs?.getString('selectedDhikr') ?? 'سبحان الله وبحمده';
     notifyListeners();
   }
@@ -115,15 +111,15 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setUiFont(String fontId) {
-    _uiFontId = fontId;
-    _prefs?.setString('uiFontId', fontId);
+  void setUiFont(String id) {
+    _uiFontId = id;
+    _prefs?.setString('uiFontId', id);
     notifyListeners();
   }
 
-  void setQuranFont(String fontId) {
-    _quranFontId = fontId;
-    _prefs?.setString('quranFontId', fontId);
+  void setQuranFont(String id) {
+    _quranFontId = id;
+    _prefs?.setString('quranFontId', id);
     notifyListeners();
   }
 
@@ -188,37 +184,41 @@ class AppState extends ChangeNotifier {
     _recitedAyahs += 1;
     if (badge != null && !_unlockedBadges.contains(badge)) {
       _unlockedBadges.add(badge);
-      _prefs?.setStringList('unlockedBadges', _unlockedBadges);
     }
-    if (_recitedAyahs >= 20 && !_unlockedBadges.contains('حافظ مثابر')) {
+    if (_recitedAyahs >= 10 && !_unlockedBadges.contains('تلاوة متقنة')) {
+      _unlockedBadges.add('تلاوة متقنة');
+    }
+    if (_recitedAyahs >= 50 && !_unlockedBadges.contains('حافظ مثابر')) {
       _unlockedBadges.add('حافظ مثابر');
-      _prefs?.setStringList('unlockedBadges', _unlockedBadges);
     }
     _prefs?.setInt('hifzPoints', _hifzPoints);
     _prefs?.setInt('recitedAyahs', _recitedAyahs);
+    _prefs?.setStringList('unlockedBadges', _unlockedBadges);
     notifyListeners();
   }
 
-  void toggleSeerahRead(String id) {
+  void toggleSeerahRead(int id) {
     if (_readSeerahIds.contains(id)) {
       _readSeerahIds.remove(id);
     } else {
       _readSeerahIds.add(id);
       _hifzPoints += 10;
     }
-    _prefs?.setStringList('readSeerahIds', _readSeerahIds.toList());
+    _prefs?.setStringList(
+        'readSeerahIds', _readSeerahIds.map((e) => e.toString()).toList());
     _prefs?.setInt('hifzPoints', _hifzPoints);
     notifyListeners();
   }
 
-  void toggleSahabahRead(String id) {
+  void toggleSahabahRead(int id) {
     if (_readSahabahIds.contains(id)) {
       _readSahabahIds.remove(id);
     } else {
       _readSahabahIds.add(id);
       _hifzPoints += 10;
     }
-    _prefs?.setStringList('readSahabahIds', _readSahabahIds.toList());
+    _prefs?.setStringList(
+        'readSahabahIds', _readSahabahIds.map((e) => e.toString()).toList());
     _prefs?.setInt('hifzPoints', _hifzPoints);
     notifyListeners();
   }
@@ -245,30 +245,22 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void decrementAdhkar(String id, int target) {
-    final current = _adhkarCounts[id] ?? 0;
+  void decrementAdhkar(String key, int target) {
+    final current = _adhkarProgress[key] ?? 0;
     if (current < target) {
-      _adhkarCounts[id] = current + 1;
+      _adhkarProgress[key] = current + 1;
       notifyListeners();
     }
-  }
-
-  void resetAllAdhkar() {
-    _adhkarCounts.clear();
-    notifyListeners();
   }
 }
 
 class AppScope extends InheritedNotifier<AppState> {
-  const AppScope({
-    super.key,
-    required AppState state,
-    required super.child,
-  }) : super(notifier: state);
+  const AppScope({super.key, required AppState state, required super.child})
+      : super(notifier: state);
 
   static AppState of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
-    assert(scope != null, 'AppScope not found in context');
+    assert(scope != null, 'AppScope not found');
     return scope!.notifier!;
   }
 }
