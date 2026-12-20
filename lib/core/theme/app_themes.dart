@@ -45,13 +45,15 @@ class ArabicFontOption {
   final String id;
   final String nameAr;
   final String descriptionAr;
-  final String googleFontName;
+  final String fontName;
+  final bool isLocalAsset;
 
   const ArabicFontOption({
     required this.id,
     required this.nameAr,
     required this.descriptionAr,
-    required this.googleFontName,
+    required this.fontName,
+    this.isLocalAsset = false,
   });
 }
 
@@ -60,110 +62,117 @@ class AppThemes {
     AppThemePreset(
       id: AppThemeId.nabawiEmerald,
       nameAr: 'الزمردي النبوي',
-      subtitleAr: 'نهاري هادئ بالزمردي والذهبي',
+      subtitleAr: 'أخضر زمردي ملكي مع ذهبي دافئ',
       brightness: Brightness.light,
-      primary: Color(0xFF0F5E4D),
-      secondary: Color(0xFFC89B3C),
-      background: Color(0xFFF6F7F2),
+      primary: Color(0xFF0C5B4A),
+      secondary: Color(0xFFC59636),
+      background: Color(0xFFF4F6F0),
       surface: Color(0xFFFFFFFF),
       card: Color(0xFFFFFFFF),
-      textPrimary: Color(0xFF162722),
-      textSecondary: Color(0xFF5A6D66),
-      goldAccent: Color(0xFFC89B3C),
-      highlight: Color(0xFFE3F2EC),
-    ),
-    AppThemePreset(
-      id: AppThemeId.meccanGold,
-      nameAr: 'المكي الذهبي',
-      subtitleAr: 'أسود ملكي مع ذهبي مكي دافئ',
-      brightness: Brightness.light,
-      primary: Color(0xFF2B241D),
-      secondary: Color(0xFFD4A438),
-      background: Color(0xFFFAF6EE),
-      surface: Color(0xFFFFFFFF),
-      card: Color(0xFFFFFDF8),
-      textPrimary: Color(0xFF1F1A14),
-      textSecondary: Color(0xFF6B5E4E),
-      goldAccent: Color(0xFFD4A438),
-      highlight: Color(0xFFF5EBD2),
-    ),
-    AppThemePreset(
-      id: AppThemeId.calmNight,
-      nameAr: 'الليل الهادئ',
-      subtitleAr: 'وضع ليلي مريح لقراءة الورد والتهجد',
-      brightness: Brightness.dark,
-      primary: Color(0xFF2DD4A7),
-      secondary: Color(0xFFE3B857),
-      background: Color(0xFF0D1418),
-      surface: Color(0xFF152026),
-      card: Color(0xFF1B2930),
-      textPrimary: Color(0xFFF1F5F3),
-      textSecondary: Color(0xFF9CB0AA),
-      goldAccent: Color(0xFFE3B857),
-      highlight: Color(0xFF1F3835),
+      textPrimary: Color(0xFF13241F),
+      textSecondary: Color(0xFF536962),
+      goldAccent: Color(0xFFC59636),
+      highlight: Color(0xFFE1F1EB),
     ),
     AppThemePreset(
       id: AppThemeId.classicMushaf,
       nameAr: 'المصحف العثماني',
-      subtitleAr: 'ورق كريمي دافئ كالمصحف الورقي',
+      subtitleAr: 'ورق كريمي دافئ مريح للعين كالمصحف الورقي',
       brightness: Brightness.light,
-      primary: Color(0xFF6D4226),
-      secondary: Color(0xFFB37A3C),
-      background: Color(0xFFF4EAD5),
-      surface: Color(0xFFFAF3E3),
-      card: Color(0xFFFDF8EC),
-      textPrimary: Color(0xFF2C1B10),
-      textSecondary: Color(0xFF705642),
-      goldAccent: Color(0xFFB37A3C),
-      highlight: Color(0xFFEBDCB9),
+      primary: Color(0xFF6B3E23),
+      secondary: Color(0xFFB57B3C),
+      background: Color(0xFFF4E9D2),
+      surface: Color(0xFFFAF2E0),
+      card: Color(0xFFFDF8EA),
+      textPrimary: Color(0xFF2B1A0F),
+      textSecondary: Color(0xFF6E5340),
+      goldAccent: Color(0xFFB57B3C),
+      highlight: Color(0xFFEBDAB6),
+    ),
+    AppThemePreset(
+      id: AppThemeId.meccanGold,
+      nameAr: 'المكي الذهبي',
+      subtitleAr: 'وقار داكن مع الذهبي المكي',
+      brightness: Brightness.light,
+      primary: Color(0xFF2D231B),
+      secondary: Color(0xFFD4A438),
+      background: Color(0xFFFAF6EC),
+      surface: Color(0xFFFFFFFF),
+      card: Color(0xFFFFFCF5),
+      textPrimary: Color(0xFF1E1812),
+      textSecondary: Color(0xFF6A5C4D),
+      goldAccent: Color(0xFFD4A438),
+      highlight: Color(0xFFF3E7CB),
+    ),
+    AppThemePreset(
+      id: AppThemeId.calmNight,
+      nameAr: 'ليل التهجد',
+      subtitleAr: 'وضع ليلي عميق مريح للقراءة الطويلة',
+      brightness: Brightness.dark,
+      primary: Color(0xFF2AD1A3),
+      secondary: Color(0xFFE4B95A),
+      background: Color(0xFF0B1216),
+      surface: Color(0xFF131E24),
+      card: Color(0xFF19272E),
+      textPrimary: Color(0xFFF0F5F3),
+      textSecondary: Color(0xFF9BB0AA),
+      goldAccent: Color(0xFFE4B95A),
+      highlight: Color(0xFF1C3532),
     ),
     AppThemePreset(
       id: AppThemeId.royalAndalusian,
       nameAr: 'الأندلسي الليلي',
-      subtitleAr: 'أزرق نيلي عميق بزخارف ذهبية',
+      subtitleAr: 'أزرق ليلي فاخر بزخارف ذهبية',
       brightness: Brightness.dark,
-      primary: Color(0xFF68A4FF),
-      secondary: Color(0xFFE0B454),
-      background: Color(0xFF101326),
-      surface: Color(0xFF191F3A),
-      card: Color(0xFF202747),
-      textPrimary: Color(0xFFF4F6FF),
-      textSecondary: Color(0xFFA7B0D6),
-      goldAccent: Color(0xFFE0B454),
-      highlight: Color(0xFF2A345E),
+      primary: Color(0xFF6CA6FF),
+      secondary: Color(0xFFE2B656),
+      background: Color(0xFF0E1224),
+      surface: Color(0xFF171D38),
+      card: Color(0xFF1F2647),
+      textPrimary: Color(0xFFF3F6FF),
+      textSecondary: Color(0xFFA5AED4),
+      goldAccent: Color(0xFFE2B656),
+      highlight: Color(0xFF28325C),
     ),
   ];
 
   static const List<ArabicFontOption> fonts = [
     ArabicFontOption(
+      id: 'uthmani',
+      nameAr: 'الخط العثماني (حفص الرسمي)',
+      descriptionAr: 'خط مصحف المدينة المدمج بدون إنترنت',
+      fontName: 'UthmanicHafs',
+      isLocalAsset: true,
+    ),
+    ArabicFontOption(
       id: 'amiri',
       nameAr: 'خط أميري الأصيل',
-      descriptionAr: 'مثالي للقرآن والحديث والنصوص التراثية',
-      googleFontName: 'Amiri',
+      descriptionAr: 'ممتاز للقرآن والتفسير والحديث',
+      fontName: 'Amiri',
     ),
     ArabicFontOption(
       id: 'scheherazade',
       nameAr: 'خط شهرزاد المصحفي',
-      descriptionAr: 'واضح وقريب جداً من الرسم العثماني',
-      googleFontName: 'Scheherazade New',
+      descriptionAr: 'تشكيل واضح وتوازن مريح للعين',
+      fontName: 'Scheherazade New',
     ),
     ArabicFontOption(
       id: 'naskh',
       nameAr: 'نوتو نسخ العربي',
-      descriptionAr: 'ممتاز للقراءة الطويلة والكتب',
-      googleFontName: 'Noto Naskh Arabic',
+      descriptionAr: 'مثالي لكتب التفسير والسيرة والقصص',
+      fontName: 'Noto Naskh Arabic',
     ),
     ArabicFontOption(
       id: 'cairo',
       nameAr: 'خط القاهرة العصري',
-      descriptionAr: 'مظهر حديث أنيق للواجهات',
-      googleFontName: 'Cairo',
+      descriptionAr: 'أنيق وواضح للقوائم والواجهات',
+      fontName: 'Cairo',
     ),
     ArabicFontOption(
       id: 'tajawal',
       nameAr: 'خط تجوال الناعم',
-      descriptionAr: 'خفيف ومريح للعين في البطاقات والقصص',
-      googleFontName: 'Tajawal',
+      descriptionAr: 'مريح وسلس في البطاقات والاختبارات',
+      fontName: 'Tajawal',
     ),
   ];
 
@@ -187,8 +196,11 @@ class AppThemes {
       color: color,
       height: height,
     );
+    if (option.isLocalAsset) {
+      return base.copyWith(fontFamily: option.fontName);
+    }
     try {
-      return GoogleFonts.getFont(option.googleFontName, textStyle: base);
+      return GoogleFonts.getFont(option.fontName, textStyle: base);
     } catch (_) {
       return base;
     }
@@ -196,9 +208,9 @@ class AppThemes {
 
   static TextStyle quranTextStyle({
     required String quranFontId,
-    double fontSize = 24,
+    double fontSize = 25,
     Color? color,
-    double height = 1.95,
+    double height = 2.0,
   }) {
     return buildTextStyle(
       fontId: quranFontId,
@@ -225,10 +237,13 @@ class AppThemes {
 
     TextTheme baseTextTheme =
         isDark ? ThemeData.dark().textTheme : ThemeData.light().textTheme;
-    try {
-      baseTextTheme =
-          GoogleFonts.getTextTheme(fontById(uiFontId).googleFontName, baseTextTheme);
-    } catch (_) {}
+    final uiOption = fontById(uiFontId);
+    if (!uiOption.isLocalAsset) {
+      try {
+        baseTextTheme =
+            GoogleFonts.getTextTheme(uiOption.fontName, baseTextTheme);
+      } catch (_) {}
+    }
 
     return ThemeData(
       useMaterial3: true,
@@ -251,7 +266,7 @@ class AppThemes {
         shadowColor: Colors.black.withAlpha(25),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: preset.primary.withAlpha(28), width: 1),
+          side: BorderSide(color: preset.primary.withAlpha(30), width: 1),
         ),
       ),
       chipTheme: ChipThemeData(
