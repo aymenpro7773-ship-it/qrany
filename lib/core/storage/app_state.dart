@@ -7,26 +7,42 @@ class AppState extends ChangeNotifier {
 
   AppThemeId _themeId = AppThemeId.nabawiEmerald;
   String _uiFontId = 'cairo';
-  String _quranFontId = 'scheherazade';
-  double _quranFontSize = 24.0;
+  String _quranFontId = 'uthmani';
+  double _quranFontSize = 25.0;
   bool _isMushafPageMode = true;
 
-  // Real Daily Wird Planner
+  // Daily Wird
   int _wirdPagesPerDay = 5;
   int _wirdCurrentPage = 1;
   int _wirdStreak = 0;
   String _lastWirdDate = '';
   int _lastReadSurahId = 1;
 
-  // Notifications
+  // Advanced Notifications
   int _dailyNotifCount = 12;
   int _quietStartHour = 22;
   int _quietEndHour = 6;
+  String _notifStyle = 'tadabbur'; // compact | tadabbur | full
+  String _notifDeliveryMode = 'sound'; // sound | silent | popup
+  List<String> _notifCategories = [
+    'الرحمة والأمل',
+    'القصص والعبر',
+    'الرزق والبركة',
+    'السكينة والطمأنينة',
+  ];
 
   // Hifz & Gamification
   int _hifzPoints = 0;
   int _recitedAyahs = 0;
   List<String> _unlockedBadges = ['بداية مباركة'];
+
+  // Quiz & Kids
+  int _quizTotalAnswered = 0;
+  int _quizTotalCorrect = 0;
+  String _lastDailyQuizDate = '';
+  int _dailyQuizBest = 0;
+  int _kidsStars = 0;
+  final Set<String> _completedKidsLessons = {};
 
   final Set<int> _readSeerahIds = {};
   final Set<int> _readSahabahIds = {};
@@ -55,10 +71,21 @@ class AppState extends ChangeNotifier {
   int get dailyNotifCount => _dailyNotifCount;
   int get quietStartHour => _quietStartHour;
   int get quietEndHour => _quietEndHour;
+  String get notifStyle => _notifStyle;
+  String get notifDeliveryMode => _notifDeliveryMode;
+  List<String> get notifCategories => List.unmodifiable(_notifCategories);
 
   int get hifzPoints => _hifzPoints;
   int get recitedAyahs => _recitedAyahs;
   List<String> get unlockedBadges => List.unmodifiable(_unlockedBadges);
+
+  int get quizTotalAnswered => _quizTotalAnswered;
+  int get quizTotalCorrect => _quizTotalCorrect;
+  bool get dailyQuizDoneToday => _lastDailyQuizDate == _todayKey();
+  int get dailyQuizBest => _dailyQuizBest;
+
+  int get kidsStars => _kidsStars;
+  Set<String> get completedKidsLessons => Set.unmodifiable(_completedKidsLessons);
 
   Set<int> get readSeerahIds => Set.unmodifiable(_readSeerahIds);
   Set<int> get readSahabahIds => Set.unmodifiable(_readSahabahIds);
@@ -89,8 +116,8 @@ class AppState extends ChangeNotifier {
       _themeId = AppThemeId.values[tIdx];
     }
     _uiFontId = _prefs?.getString('uiFontId') ?? 'cairo';
-    _quranFontId = _prefs?.getString('quranFontId') ?? 'scheherazade';
-    _quranFontSize = _prefs?.getDouble('quranFontSize') ?? 24.0;
+    _quranFontId = _prefs?.getString('quranFontId') ?? 'uthmani';
+    _quranFontSize = _prefs?.getDouble('quranFontSize') ?? 25.0;
     _isMushafPageMode = _prefs?.getBool('isMushafPageMode') ?? true;
 
     _wirdPagesPerDay = _prefs?.getInt('wirdPagesPerDay') ?? 5;
@@ -102,11 +129,29 @@ class AppState extends ChangeNotifier {
     _dailyNotifCount = _prefs?.getInt('dailyNotifCount') ?? 12;
     _quietStartHour = _prefs?.getInt('quietStartHour') ?? 22;
     _quietEndHour = _prefs?.getInt('quietEndHour') ?? 6;
+    _notifStyle = _prefs?.getString('notifStyle') ?? 'tadabbur';
+    _notifDeliveryMode = _prefs?.getString('notifDeliveryMode') ?? 'sound';
+    _notifCategories = _prefs?.getStringList('notifCategories') ??
+        [
+          'الرحمة والأمل',
+          'القصص والعبر',
+          'الرزق والبركة',
+          'السكينة والطمأنينة',
+        ];
 
     _hifzPoints = _prefs?.getInt('hifzPoints') ?? 0;
     _recitedAyahs = _prefs?.getInt('recitedAyahs') ?? 0;
     _unlockedBadges =
         _prefs?.getStringList('unlockedBadges') ?? ['بداية مباركة'];
+
+    _quizTotalAnswered = _prefs?.getInt('quizTotalAnswered') ?? 0;
+    _quizTotalCorrect = _prefs?.getInt('quizTotalCorrect') ?? 0;
+    _lastDailyQuizDate = _prefs?.getString('lastDailyQuizDate') ?? '';
+    _dailyQuizBest = _prefs?.getInt('dailyQuizBest') ?? 0;
+
+    _kidsStars = _prefs?.getInt('kidsStars') ?? 0;
+    _completedKidsLessons
+        .addAll(_prefs?.getStringList('completedKidsLessons') ?? []);
 
     _readSeerahIds.addAll(
         (_prefs?.getStringList('readSeerahIds') ?? []).map(int.parse));
@@ -185,7 +230,13 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void updateNotificationSettings({int? count, int? quietStart, int? quietEnd}) {
+  void updateNotificationSettings({
+    int? count,
+    int? quietStart,
+    int? quietEnd,
+    String? style,
+    String? deliveryMode,
+  }) {
     if (count != null) {
       _dailyNotifCount = count.clamp(5, 50);
       _prefs?.setInt('dailyNotifCount', _dailyNotifCount);
@@ -198,7 +249,57 @@ class AppState extends ChangeNotifier {
       _quietEndHour = quietEnd;
       _prefs?.setInt('quietEndHour', quietEnd);
     }
+    if (style != null) {
+      _notifStyle = style;
+      _prefs?.setString('notifStyle', style);
+    }
+    if (deliveryMode != null) {
+      _notifDeliveryMode = deliveryMode;
+      _prefs?.setString('notifDeliveryMode', deliveryMode);
+    }
     notifyListeners();
+  }
+
+  void toggleNotifCategory(String category) {
+    if (_notifCategories.contains(category)) {
+      if (_notifCategories.length > 1) {
+        _notifCategories.remove(category);
+      }
+    } else {
+      _notifCategories.add(category);
+    }
+    _prefs?.setStringList('notifCategories', _notifCategories);
+    notifyListeners();
+  }
+
+  void recordQuizResult(int correct, int total, {bool isDaily = false}) {
+    _quizTotalAnswered += total;
+    _quizTotalCorrect += correct;
+    _hifzPoints += correct * 5;
+    if (isDaily) {
+      _lastDailyQuizDate = _todayKey();
+      if (correct > _dailyQuizBest) _dailyQuizBest = correct;
+      _prefs?.setString('lastDailyQuizDate', _lastDailyQuizDate);
+      _prefs?.setInt('dailyQuizBest', _dailyQuizBest);
+    }
+    if (_quizTotalCorrect >= 100 && !_unlockedBadges.contains('موسوعة العلم')) {
+      _unlockedBadges.add('موسوعة العلم');
+      _prefs?.setStringList('unlockedBadges', _unlockedBadges);
+    }
+    _prefs?.setInt('quizTotalAnswered', _quizTotalAnswered);
+    _prefs?.setInt('quizTotalCorrect', _quizTotalCorrect);
+    _prefs?.setInt('hifzPoints', _hifzPoints);
+    notifyListeners();
+  }
+
+  void completeKidsLesson(String lessonId) {
+    if (_completedKidsLessons.add(lessonId)) {
+      _kidsStars += 1;
+      _prefs?.setInt('kidsStars', _kidsStars);
+      _prefs?.setStringList(
+          'completedKidsLessons', _completedKidsLessons.toList());
+      notifyListeners();
+    }
   }
 
   void awardRecitationPoints(int points, {int ayahsCount = 1, String? badge}) {
