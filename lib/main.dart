@@ -27,7 +27,9 @@ class AyatSuperApp extends StatelessWidget {
             title: 'آيات',
             debugShowCheckedModeBanner: false,
             theme: AppThemes.toMaterialTheme(
-                appState.currentTheme, appState.uiFontId),
+              appState.currentTheme,
+              appState.uiFontId,
+            ),
             builder: (context, child) => Directionality(
               textDirection: TextDirection.rtl,
               child: child ?? const SizedBox.shrink(),
