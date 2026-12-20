@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -6,21 +7,26 @@ import time
 import urllib.request
 
 os.makedirs("assets/db", exist_ok=True)
+os.makedirs("assets/fonts", exist_ok=True)
+
 DB_PATH = "assets/db/ayat_library.db"
 if os.path.exists(DB_PATH):
     os.remove(DB_PATH)
 
-def fetch_json(url: str):
+def fetch_bytes(url: str) -> bytes:
     last_err = None
     for attempt in range(3):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "AyatAppBuilder/2.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "AyatAppBuilder/3.0"})
             with urllib.request.urlopen(req, timeout=90) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                return resp.read()
         except Exception as e:
             last_err = e
-            time.sleep(2 * (attempt + 1))
+            time.sleep(1.5 * (attempt + 1))
     raise last_err
+
+def fetch_json(url: str):
+    return json.loads(fetch_bytes(url).decode("utf-8"))
 
 def normalize_ar(text: str) -> str:
     if not text:
@@ -35,6 +41,14 @@ def normalize_ar(text: str) -> str:
         .replace("ة", "ه")
     )
     return " ".join(text.split())
+
+print("Downloading Official Uthmani Hafs Mushaf Font...")
+try:
+    font_bytes = fetch_bytes("https://cdn.jsdelivr.net/gh/mohammed-2-5/islamic-library-data@master/fonts/UthmanicHafs_v18.ttf")
+    with open("assets/fonts/UthmanicHafs.ttf", "wb") as f:
+        f.write(font_bytes)
+except Exception as e:
+    print("Font warning:", e)
 
 conn = sqlite3.connect(DB_PATH)
 cur = conn.cursor()
@@ -56,6 +70,8 @@ CREATE TABLE ayahs (
     text_clean TEXT NOT NULL,
     tafsir_muyassar TEXT NOT NULL,
     tafsir_jalalayn TEXT NOT NULL,
+    tafsir_saadi TEXT NOT NULL DEFAULT '',
+    tafsir_ibn_kathir TEXT NOT NULL DEFAULT '',
     juz INTEGER NOT NULL,
     page INTEGER NOT NULL,
     hizb_quarter INTEGER NOT NULL,
@@ -64,6 +80,21 @@ CREATE TABLE ayahs (
 CREATE INDEX idx_ayahs_surah ON ayahs(surah_id, ayah_number);
 CREATE INDEX idx_ayahs_page ON ayahs(page);
 CREATE INDEX idx_ayahs_clean ON ayahs(text_clean);
+
+CREATE TABLE quran_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    surah_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    from_ayah INTEGER NOT NULL,
+    to_ayah INTEGER NOT NULL
+);
+
+CREATE TABLE asbab_nuzul (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    text_ar TEXT NOT NULL,
+    reference TEXT NOT NULL
+);
 
 CREATE TABLE hadiths (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,11 +118,30 @@ CREATE TABLE adhkar (
 );
 CREATE INDEX idx_adhkar_cat ON adhkar(category);
 
+CREATE TABLE prayers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    text_ar TEXT NOT NULL,
+    reference TEXT NOT NULL
+);
+
 CREATE TABLE names_of_allah (
     id INTEGER PRIMARY KEY,
     name_ar TEXT NOT NULL,
     meaning_ar TEXT NOT NULL
 );
+
+CREATE TABLE prophet_chapters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    prophet_id TEXT NOT NULL,
+    prophet_name TEXT NOT NULL,
+    prophet_order INTEGER NOT NULL,
+    chapter_num INTEGER NOT NULL,
+    chapter_title TEXT NOT NULL,
+    content_ar TEXT NOT NULL,
+    lessons_ar TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_prophets_id ON prophet_chapters(prophet_id, chapter_num);
 
 CREATE TABLE gharib_words (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,7 +150,6 @@ CREATE TABLE gharib_words (
     word TEXT NOT NULL,
     meaning TEXT NOT NULL
 );
-CREATE INDEX idx_gharib_surah ON gharib_words(surah_id, ayah_number);
 
 CREATE TABLE tadabbur_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,8 +165,8 @@ CREATE TABLE mood_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     mood_title TEXT NOT NULL,
     emoji TEXT NOT NULL,
-    ayah TEXT NOT NULL,
-    reference TEXT NOT NULL,
+    keywords TEXT NOT NULL,
+    featured_ayahs TEXT NOT NULL,
     dua TEXT NOT NULL,
     comforting_message TEXT NOT NULL
 );
@@ -141,15 +190,40 @@ CREATE TABLE sahabah_stories (
 );
 """)
 
-print("Downloading Full Quran (6,236 Ayahs)...")
+print("1/8 Downloading Full Quran + Muyassar + Jalalayn...")
 quran_data = fetch_json("https://api.alquran.cloud/v1/quran/quran-uthmani")["data"]["surahs"]
-print("Downloading Tafsir Muyassar (6,236 Ayahs)...")
 muyassar_data = fetch_json("https://api.alquran.cloud/v1/quran/ar.muyassar")["data"]["surahs"]
-print("Downloading Tafsir Jalalayn (6,236 Ayahs)...")
 jalalayn_data = fetch_json("https://api.alquran.cloud/v1/quran/ar.jalalayn")["data"]["surahs"]
 
 muyassar_map = {(s["number"], a["numberInSurah"]): a["text"] for s in muyassar_data for a in s["ayahs"]}
 jalalayn_map = {(s["number"], a["numberInSurah"]): a["text"] for s in jalalayn_data for a in s["ayahs"]}
+
+print("2/8 Downloading Full Saadi & Ibn Kathir Tafsirs (114 surahs each)...")
+def fetch_surah_tafsir(args):
+    edition, surah_num = args
+    try:
+        url = f"https://cdn.jsdelivr.net/gh/spa5k/tafsir_api@main/tafsir/{edition}/{surah_num}.json"
+        data = fetch_json(url)
+        items = data.get("ayahs", data) if isinstance(data, dict) else data
+        res = {}
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict):
+                    ay = int(it.get("ayah") or it.get("aya") or 0)
+                    tx = re.sub(r"<[^>]+>", "", (it.get("text") or "")).strip()
+                    if ay and tx:
+                        res[(surah_num, ay)] = tx
+        return res
+    except Exception:
+        return {}
+
+saadi_map = {}
+ibn_kathir_map = {}
+with ThreadPoolExecutor(max_workers=16) as ex:
+    for r in ex.map(fetch_surah_tafsir, [("ar-tafseer-al-saddi", i) for i in range(1, 115)]):
+        saadi_map.update(r)
+    for r in ex.map(fetch_surah_tafsir, [("ar-tafsir-ibn-kathir", i) for i in range(1, 115)]):
+        ibn_kathir_map.update(r)
 
 for s in quran_data:
     rev = "مكية" if s["revelationType"].lower() == "meccan" else "مدنية"
@@ -159,49 +233,98 @@ for s in quran_data:
         (s["number"], s["name"], rev, len(s["ayahs"]), start_page)
     )
     for a in s["ayahs"]:
-        key = (s["number"], a["numberInSurah"])
+        k = (s["number"], a["numberInSurah"])
         cur.execute(
             """INSERT INTO ayahs
-               (id, surah_id, ayah_number, text_uthmani, text_clean, tafsir_muyassar, tafsir_jalalayn, juz, page, hizb_quarter, sajda)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (id, surah_id, ayah_number, text_uthmani, text_clean, tafsir_muyassar, tafsir_jalalayn, tafsir_saadi, tafsir_ibn_kathir, juz, page, hizb_quarter, sajda)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                a["number"], s["number"], a["numberInSurah"], a["text"],
-                normalize_ar(a["text"]), muyassar_map.get(key, ""), jalalayn_map.get(key, ""),
+                a["number"], s["number"], a["numberInSurah"], a["text"], normalize_ar(a["text"]),
+                muyassar_map.get(k, ""), jalalayn_map.get(k, ""),
+                saadi_map.get(k, ""), ibn_kathir_map.get(k, ""),
                 a["juz"], a["page"], a["hizbQuarter"], 1 if a.get("sajda") else 0
             )
         )
 
+print("3/8 Downloading 745 Quran Topics & Asbab Al-Nuzul...")
+try:
+    segs = fetch_json("https://cdn.jsdelivr.net/gh/mohammed-2-5/islamic-library-data@master/quran/quran_segments.json")
+    topic_rows = []
+    if isinstance(segs, dict):
+        for s_key, items in segs.items():
+            if isinstance(items, list):
+                for it in items:
+                    if isinstance(it, dict):
+                        title = str(it.get("titleAr") or it.get("title") or it.get("name") or it.get("topic") or "").strip()
+                        f_a = int(it.get("from") or it.get("start") or it.get("startAyah") or 1)
+                        t_a = int(it.get("to") or it.get("end") or it.get("endAyah") or f_a)
+                        if title:
+                            topic_rows.append((int(s_key), title, f_a, t_a))
+    elif isinstance(segs, list):
+        for it in segs:
+            if isinstance(it, dict):
+                s_id = int(it.get("surah") or it.get("surahId") or it.get("sura") or 1)
+                title = str(it.get("titleAr") or it.get("title") or it.get("topic") or "").strip()
+                f_a = int(it.get("from") or it.get("start") or 1)
+                t_a = int(it.get("to") or it.get("end") or f_a)
+                if title:
+                    topic_rows.append((s_id, title, f_a, t_a))
+    cur.executemany("INSERT INTO quran_topics (surah_id, title, from_ayah, to_ayah) VALUES (?, ?, ?, ?)", topic_rows)
+except Exception as e:
+    print("Topics warning:", e)
+
+try:
+    asbab = fetch_json("https://cdn.jsdelivr.net/gh/abdalrhmanreda/islamic-data-assets@main/asbab_nuzul.json")
+    asbab_rows = []
+    for cat in asbab.get("categories", []):
+        cat_name = str(cat.get("name") or cat.get("title") or "أسباب النزول")
+        for it in cat.get("items", []):
+            txt = str(it.get("text") or it.get("content") or "").strip()
+            ref = str(it.get("reference") or it.get("source") or "").strip()
+            if txt:
+                asbab_rows.append((cat_name, txt, ref))
+    cur.executemany("INSERT INTO asbab_nuzul (category, text_ar, reference) VALUES (?, ?, ?)", asbab_rows)
+except Exception as e:
+    print("Asbab warning:", e)
+
+print("4/8 Downloading 8 Full Hadith Collections (+36,000 Hadiths)...")
 HADITH_BOOKS = [
     ("bukhari", "صحيح البخاري", "صحيح", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-bukhari.min.json"),
     ("muslim", "صحيح مسلم", "صحيح", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-muslim.min.json"),
     ("nawawi", "الأربعون النووية", "صحيح/حسن", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-nawawi.min.json"),
-    ("abudawud", "سنن أبي داود", "مخرّج", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-abudawud.min.json"),
     ("tirmidhi", "جامع الترمذي", "مخرّج", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-tirmidhi.min.json"),
+    ("abudawud", "سنن أبي داود", "مخرّج", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-abudawud.min.json"),
+    ("nasai", "سنن النسائي", "مخرّج", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-nasai.min.json"),
+    ("ibnmajah", "سنن ابن ماجه", "مخرّج", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-ibnmajah.min.json"),
+    ("malik", "موطأ مالك", "مخرّج", "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/ara-malik.min.json"),
 ]
 
 for key, name, default_grade, url in HADITH_BOOKS:
-    print(f"Downloading Hadith Book: {name}...")
-    data = fetch_json(url)
-    sections = data.get("metadata", {}).get("sections", {})
-    rows = []
-    for h in data.get("hadiths", []):
-        txt = (h.get("text") or "").strip()
-        if not txt:
-            continue
-        sec_num = str(h.get("reference", {}).get("book", ""))
-        sec_name = sections.get(sec_num, "") or name
-        grades = h.get("grades", [])
-        grade_str = default_grade
-        if grades and isinstance(grades, list) and isinstance(grades[0], dict) and grades[0].get("grade"):
-            grade_str = str(grades[0]["grade"])
-        num_str = str(h.get("arabicnumber") or h.get("hadithnumber") or "")
-        rows.append((key, name, num_str, sec_name, txt, normalize_ar(txt), grade_str))
-    cur.executemany(
-        "INSERT INTO hadiths (book_key, book_name, hadith_number, section_name, text_ar, text_clean, grade) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        rows
-    )
+    try:
+        data = fetch_json(url)
+        sections = data.get("metadata", {}).get("sections", {})
+        rows = []
+        for h in data.get("hadiths", []):
+            txt = (h.get("text") or "").strip()
+            if not txt:
+                continue
+            sec_num = str(h.get("reference", {}).get("book", ""))
+            sec_name = sections.get(sec_num, "") or name
+            grades = h.get("grades", [])
+            grade_str = default_grade
+            if grades and isinstance(grades, list) and isinstance(grades[0], dict) and grades[0].get("grade"):
+                grade_str = str(grades[0]["grade"])
+            num_str = str(h.get("arabicnumber") or h.get("hadithnumber") or "")
+            rows.append((key, name, num_str, sec_name, txt, normalize_ar(txt), grade_str))
+        cur.executemany(
+            "INSERT INTO hadiths (book_key, book_name, hadith_number, section_name, text_ar, text_clean, grade) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows
+        )
+        print(f"  -> {name}: {len(rows)} hadiths")
+    except Exception as e:
+        print(f"  -> Hadith error {name}:", e)
 
-print("Downloading Full Hisn Al-Muslim Adhkar...")
+print("5/8 Downloading Full Hisn Al-Muslim + Duas + 99 Names...")
 adhkar_json = fetch_json("https://raw.githubusercontent.com/rn0x/Adhkar-json/main/adhkar.json")
 adhkar_rows = []
 for entry in adhkar_json:
@@ -212,208 +335,159 @@ for entry in adhkar_json:
             adhkar_rows.append((cat, txt, int(item.get("count") or 1), ""))
 cur.executemany("INSERT INTO adhkar (category, text_ar, repeat_count, virtue) VALUES (?, ?, ?, ?)", adhkar_rows)
 
-print("Downloading 99 Names of Allah...")
+try:
+    prayers_json = fetch_json("https://cdn.jsdelivr.net/gh/abdalrhmanreda/islamic-data-assets@main/prayers.json")
+    prayer_rows = []
+    if isinstance(prayers_json, list):
+        for p in prayers_json:
+            if isinstance(p, dict):
+                cat = str(p.get("category") or "أدعية مأثورة")
+                txt = str(p.get("content") or p.get("text") or p.get("dua") or "").strip()
+                ref = str(p.get("reference") or p.get("source") or "").strip()
+                if txt:
+                    prayer_rows.append((cat, txt, ref))
+    elif isinstance(prayers_json, dict):
+        for k, arr in prayers_json.items():
+            if isinstance(arr, list):
+                for p in arr:
+                    if isinstance(p, dict):
+                        txt = str(p.get("content") or p.get("text") or "").strip()
+                        ref = str(p.get("reference") or "").strip()
+                        if txt:
+                            prayer_rows.append((str(k), txt, ref))
+    cur.executemany("INSERT INTO prayers (category, text_ar, reference) VALUES (?, ?, ?)", prayer_rows)
+except Exception as e:
+    print("Prayers warning:", e)
+
 try:
     names_json = fetch_json("https://cdn.jsdelivr.net/gh/mohammed-2-5/islamic-library-data@master/names_of_allah/names_of_allah.json")
     for n in names_json:
         cur.execute(
             "INSERT OR IGNORE INTO names_of_allah (id, name_ar, meaning_ar) VALUES (?, ?, ?)",
-            (int(n["id"]), n["name"], n.get("meaning_ar") or "")
+            (int(n["id"]), n.get("name") or n.get("nameAr") or "", n.get("meaning_ar") or n.get("meaningAr") or "")
         )
 except Exception as e:
-    print("Warning fetching names_of_allah:", e)
+    print("Names warning:", e)
+
+print("6/8 Downloading Full 25 Prophets Books (Multi-Chapter Full Stories)...")
+PROPHET_IDS = [
+    ("adam", "آدم عليه السلام", 1), ("idris", "إدريس عليه السلام", 2), ("nuh", "نوح عليه السلام", 3),
+    ("hud", "هود عليه السلام", 4), ("salih", "صالح عليه السلام", 5), ("ibrahim", "إبراهيم عليه السلام", 6),
+    ("lut", "لوط عليه السلام", 7), ("ismail", "إسماعيل عليه السلام", 8), ("ishaq", "إسحاق عليه السلام", 9),
+    ("yaqub", "يعقوب عليه السلام", 10), ("yusuf", "يوسف عليه السلام", 11), ("ayyub", "أيوب عليه السلام", 12),
+    ("shuaib", "شعيب عليه السلام", 13), ("musa", "موسى عليه السلام", 14), ("harun", "هارون عليه السلام", 15),
+    ("dawud", "داود عليه السلام", 16), ("sulayman", "سليمان عليه السلام", 17), ("ilyas", "إلياس عليه السلام", 18),
+    ("alyasa", "اليسع عليه السلام", 19), ("yunus", "يونس عليه السلام", 20), ("dhulkifl", "ذو الكفل عليه السلام", 21),
+    ("zakariya", "زكريا عليه السلام", 22), ("yahya", "يحيى عليه السلام", 23), ("isa", "عيسى عليه السلام", 24),
+    ("muhammad", "محمد ﷺ خاتم الأنبياء", 25),
+]
+
+def fetch_prophet(item):
+    pid, pname, porder = item
+    try:
+        url = f"https://cdn.jsdelivr.net/gh/mohammed-2-5/islamic-library-data@master/prophet_stories/{pid}.json"
+        data = fetch_json(url)
+        rows = []
+        pname_actual = data.get("nameAr") or data.get("name_ar") or pname
+        chapters = data.get("chapters") or data.get("sections") or []
+        lessons_global = data.get("lessonsAr") or data.get("lessons") or []
+        lessons_str = " • ".join([str(x) for x in lessons_global if isinstance(x, str)]) if isinstance(lessons_global, list) else str(lessons_global or "")
+        for idx, ch in enumerate(chapters, start=1):
+            if not isinstance(ch, dict):
+                continue
+            title = str(ch.get("titleAr") or ch.get("title_ar") or ch.get("title") or f"الفصل {idx}").strip()
+            content = str(ch.get("contentAr") or ch.get("content_ar") or ch.get("textAr") or ch.get("storyAr") or ch.get("content") or "").strip()
+            if content:
+                rows.append((pid, pname_actual, porder, idx, title, content, lessons_str if idx == len(chapters) else ""))
+        return rows
+    except Exception:
+        return []
+
+with ThreadPoolExecutor(max_workers=10) as ex:
+    for prows in ex.map(fetch_prophet, PROPHET_IDS):
+        cur.executemany(
+            "INSERT INTO prophet_chapters (prophet_id, prophet_name, prophet_order, chapter_num, chapter_title, content_ar, lessons_ar) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            prows
+        )
+
+print("7/8 Seeding Expanded Moods (20 Emotional States with Multi-Keyword Quran Search), Gharib, Seerah, Sahabah...")
+mood_seed = [
+    ("ضيق وحزن", "🌧️", "حزن|صبر|يسر|كرب|فرج", "94:5,94:6,9:40,2:153,12:86", "اللهم إني عبدك ابن عبدك ابن أمتك أسألك أن تجعل القرآن ربيع قلبي ونور صدري وجلاء حزني.", "الحزن سحابة عابرة، ومعية الله تحيط بك؛ اقرأ هذه الآيات ببطء وتنفس السكينة."),
+    ("قلق وخوف", "🌊", "خوف|تطمين|امن|سكين|توكل", "13:28,48:4,3:173,9:51,65:3", "حسبي الله لا إله إلا هو عليه توكلت وهو رب العرش العظيم.", "ألقِ بأثقالك على المدبر الحكيم؛ ما تقلق بشأنه يدبره الله بلطفه."),
+    ("طلب الرزق والبركة", "🌱", "رزق|يغني|فضل|برك|ينفق", "51:22,65:2,65:3,11:6,71:10,71:11,71:12", "اللهم اكفني بحلالك عن حرامك وأغنني بفضلك عمن سواك.", "الرزق مقسوم والسعي مطلوب والتوكل هو المفتاح."),
+    ("طلب التوبة والمغفرة", "🕊️", "توب|غفر|رحم|ذنب|اسرف", "39:53,2:222,4:110,25:70,66:8", "اللهم أنت ربي لا إله إلا أنت خلقتني وأنا عبدك أبوء بذنبي فاغفر لي.", "مهما عظمت ذنوبك فرحمة الله أوسع، وندمك بداية العودة."),
+    ("تشتت وفتور عن العبادة", "🍂", "جاهد|هدي|ثبت|ذكر|صلا", "29:69,3:8,18:28,20:14", "يا مقلب القلوب ثبّت قلبي على دينك، اللهم أعني على ذكرك وشكرك.", "ابدأ بخطوة صغيرة صادقة الآن تعيد لقلبك نبضه."),
+    ("فرح وشكر النعم", "☀️", "شكر|نعم|حمد|فضل|ازيد", "14:7,16:18,27:40,55:13", "اللهم ما أصبح بي من نعمة فمنك وحدك لا شريك لك فلك الحمد ولك الشكر.", "الشكر قيد النعمة ومضاعف البركة."),
+    ("ظلم وقهر", "⚖️", "ظلم|نصر|حكم|حق|وكيل", "14:42,22:39,26:227,40:44", "حسبي الله ونعم الوكيل، وأفوض أمري إلى الله إن الله بصير بالعباد.", "دعوة المظلوم لا تُرد، والعدل الإلهي لا يغفل."),
+    ("مرض وألم وبلاء", "🩹", "شفا|مرض|ضر|ايوب|عافي", "26:80,21:83,21:84,17:82,10:57", "اللهم رب الناس أذهب البأس اشفِ أنت الشافي لا شفاء إلا شفاؤك.", "الألم يمحو الخطايا ويرفع الدرجات، والشفاء بيد الشافي."),
+    ("وحدة وغربة", "🌙", "قريب|معكم|سميع|بصير|ولي", "2:186,57:4,50:16,93:3", "اللهم آنس وحشتي بقربك واغنني بك عمن سواك.", "أنت مع القريب الذي هو أقرب إليك من حبل الوريد."),
+    ("همّ المستقبل والقرارات", "🧭", "عسي|خير|عزم|توكل|امر", "2:216,3:159,28:24,18:10", "اللهم خر لي واختر لي ولا تكلني إلى نفسي طرفة عين.", "خيرة الله لك خير من اختيارك لنفسك دائماً."),
+    ("الدعاء والاستجابة", "🤲", "دعا|ستجب|اجيب|سئل|تضرع", "2:186,40:60,7:55,21:87", "لا إله إلا أنت سبحانك إني كنت من الظالمين.", "الدعاء مخ العبادة وباب الفرج القريب."),
+    ("بر الوالدين والأسرة", "🏡", "والد|احسان|رحم|ازواج|ذري", "17:23,17:24,25:74,46:15,30:21", "رب ارحمهما كما ربياني صغيراً، ربنا هب لنا من أزواجنا وذرياتنا قرة أعين.", "صلاح البيوت وبِرّ الوالدين مفتاح البركة في الدنيا والآخرة."),
+    ("طلب العلم والحكمة", "📖", "علم|حكم|عقل|تفكر|بصر", "20:114,58:11,39:9,96:1", "رب زدني علماً، اللهم انفعني بما علمتني وعلمني ما ينفعني.", "العلم نور يرفع الله به درجات أهله."),
+    ("حسد وعين ووسوسة", "🛡️", "حسد|عوذ|شيطان|نزغ|حفظ", "113:1,114:1,2:255,41:36,7:200", "أعوذ بكلمات الله التامات من شر ما خلق.", "التحصين بالقرآن والأذكار درع لا يُخترق بإذن الله."),
+    ("تيسير الزواج والذرية", "💍", "زوج|ذري|وهب|مودة|سكن", "30:21,25:74,21:89,3:38,24:32", "رب لا تذرني فرداً وأنت خير الوارثين.", "ارفع حاجتك للوهاب الكريم مع العفة وحسن الظن."),
+    ("الثبات أمام الفتن", "🏔️", "فتن|ثبت|صبر|مؤمن|صدق", "14:27,29:2,3:139,8:45,47:7", "ربنا أفرغ علينا صبراً وثبت أقدامنا.", "الفتن تمحص القلوب، والثبات بالقرآن والصحبة الصالحة."),
+    ("محبة الله والخشوع", "❤️", "يحب|خشع|خشي|تقوي|اناب", "2:165,3:31,5:54,23:1,23:2", "اللهم إني أسألك حبك وحب من يحبك والعمل الذي يبلغني حبك.", "لذة القرب من الله لا تعادلها لذة في الدنيا."),
+    ("حسن الخاتمة والآخرة", "🌅", "جنه|اخره|موت|توفي|لقا", "12:101,89:27,89:28,3:185,39:73", "توفني مسلماً وألحقني بالصالحين.", "العبرة بالخواتيم، فاستعد للقاء الله بقلب سليم."),
+    ("العدل والأمانة والأخلاق", "🤝", "عدل|امان|صدق|احسن|كظم", "16:90,4:58,3:134,41:34,49:11", "اللهم اهدني لأحسن الأخلاق لا يهدي لأحسنها إلا أنت.", "الدين المعاملة وحسن الخلق أثقل ما في الميزان."),
+    ("نصر الأمة وتفريج الكروب", "🕌", "نصر|جند|ارض|مؤمن|فتح", "48:1,3:126,22:40,61:13,110:1", "ربنا أفرغ علينا صبراً وثبت أقدامنا وانصرنا على القوم الكافرين.", "التمكين سنة إلهية تأتي مع الصدق والإعداد والوحدة."),
+]
+cur.executemany("INSERT INTO mood_items (mood_title, emoji, keywords, featured_ayahs, dua, comforting_message) VALUES (?, ?, ?, ?, ?, ?)", mood_seed)
 
 gharib_seed = [
-    (1, 2, "الْعَالَمِينَ", "كل ما سوى الله من المخلوقات."),
-    (1, 4, "الدِّينِ", "يوم الحساب والجزاء يوم القيامة."),
-    (1, 6, "الصِّرَاطَ", "الطريق الواضح المستقيم وهو الإسلام."),
-    (2, 2, "رَيْبَ", "شك وارتياب."),
-    (2, 3, "الْغَيْبِ", "ما غاب عن الحواس وأخبر به الوحي."),
-    (2, 7, "غِشَاوَةٌ", "غطاء يحجب الإبصار والبصيرة."),
-    (2, 10, "مَرَضٌ", "شك ونفاق وفساد قلب."),
-    (2, 19, "صَيِّبٍ", "مطر شديد نازل من السحاب."),
-    (2, 25, "مُتَشَابِهًا", "يشبه بعضه بعضاً في المنظر ويختلف في اللذة."),
-    (2, 255, "الْقَيُّومُ", "القائم بنفسه المقيم لغيره."),
-    (2, 255, "سِنَةٌ", "النعاس الخفيف الذي يسبق النوم."),
-    (2, 255, "يَئُودُهُ", "يثقله أو يشق عليه سبحانه."),
-    (3, 8, "تُزِغْ", "تمل عن الحق والهدى."),
-    (3, 103, "شَفَا", "طرف وحافة."),
-    (12, 31, "مُتَّكَأً", "مجلساً وطعاماً يُقطع بالسكين."),
-    (18, 9, "الرَّقِيمِ", "اللوح المكتوب فيه أسماء أصحاب الكهف."),
-    (18, 18, "الْوَصِيدِ", "فناء الكهف وبابه."),
-    (18, 60, "حُقُبًا", "دهراً طويلاً من الزمن."),
-    (18, 79, "غَصْبًا", "قهراً وظلماً بغير حق."),
-    (20, 114, "تَعْجَلْ", "لا تسبق جبريل بالقراءة قبل إتمام الوحي."),
-    (24, 35, "مِشْكَاةٍ", "كوة غير نافذة في الحائط يُوضع فيها المصباح."),
-    (36, 12, "إِمَامٍ", "كتاب محفوظ هو اللوح المحفوظ."),
-    (36, 39, "الْعُرْجُونِ", "أصل عذق النخلة إذا يبس وتقوّس."),
-    (55, 14, "صَلْصَالٍ", "طين يابس له صوت إذا نُقر."),
-    (55, 24, "الْجَوَارِ", "السفن الجاريات في البحر."),
-    (56, 28, "مَخْضُودٍ", "لا شوك فيه."),
-    (67, 3, "طِبَاقًا", "سماءً فوق سماء."),
-    (67, 3, "فُطُورٍ", "شقوق وصدوع وخلل."),
-    (67, 4, "خَاسِئًا", "ذليلاً صاغراً منقطعاً عن إدراك عيب."),
-    (67, 4, "حَسِيرٌ", "تعبان كليل من طول النظر."),
-    (67, 15, "مَنَاكِبِهَا", "جوانبها وطرقها وجبالها."),
-    (73, 1, "الْمُزَّمِّلُ", "المتلفّف بثيابه."),
-    (74, 1, "الْمُدَّثِّرُ", "المتغطي بكسائه."),
-    (78, 2, "النَّبَإِ", "الخبر العظيم وهو البعث والقرآن."),
-    (78, 14, "الْمُعْصِرَاتِ", "السحب المملوءة بالماء."),
-    (78, 14, "ثَجَّاجًا", "منصباً بغزارة وتتابع."),
-    (78, 23, "أَحْقَابًا", "دهوراً متتابعة لا تنقطع."),
-    (80, 1, "عَبَسَ", "قطّب وجهه وكرهه."),
-    (81, 1, "كُوِّرَتْ", "لُفّت وذهب ضوؤها."),
-    (83, 14, "رَانَ", "غلب وغطى قلوبهم الصدأ بسبب الذنوب."),
-    (87, 5, "غُثَاءً", "هشيماً يابساً جافاً."),
-    (88, 15, "نَمَارِقُ", "وسائد متراصة."),
-    (89, 14, "لَبِالْمِرْصَادِ", "يراقب أعمال العباد ولا يفوته ظالم."),
-    (93, 2, "سَجَىٰ", "سكن واشتد ظلامه."),
-    (94, 2, "وِزْرَكَ", "الثقل والعبء."),
-    (94, 3, "أَنقَضَ", "أثقل الظهر حتى كاد يسمع له صوت."),
-    (94, 7, "فَانصَبْ", "اجتهد في العبادة والدعاء."),
-    (100, 1, "الْعَادِيَاتِ", "الخيل المسرعات في الغزو."),
-    (101, 4, "الْفَرَاشِ", "الجراد أو الفراش المتناثر الحائر."),
-    (101, 5, "الْعِهْنِ", "الصوف المصبوغ بألوان متعددة."),
-    (105, 3, "أَبَابِيلَ", "جماعات متتابعة من الطير."),
-    (106, 1, "لِإِيلَافِ", "لتآلف قريش وأمنها في رحلتي الشتاء والصيف."),
-    (112, 2, "الصَّمَدُ", "السيد الكامل المقصود في كل الحوائج."),
-    (112, 4, "كُفُوًا", "مماثلاً ونظيراً."),
-    (113, 3, "غَاسِقٍ", "الليل إذا أقبل واشتد ظلامه."),
-    (114, 4, "الْخَنَّاسِ", "الذي يتأخر ويختفي عند ذكر الله."),
+    (1, 2, "الْعَالَمِينَ", "كل ما سوى الله من المخلوقات."), (1, 4, "الدِّينِ", "يوم الحساب والجزاء."),
+    (1, 6, "الصِّرَاطَ", "الطريق الواضح المستقيم وهو الإسلام."), (2, 2, "رَيْبَ", "شك وارتياب."),
+    (2, 7, "غِشَاوَةٌ", "غطاء يحجب الإبصار والبصيرة."), (2, 19, "صَيِّبٍ", "مطر شديد."),
+    (2, 255, "الْقَيُّومُ", "القائم بنفسه المقيم لغيره."), (2, 255, "سِنَةٌ", "النعاس الخفيف."),
+    (2, 255, "يَئُودُهُ", "يثقله أو يشق عليه."), (18, 9, "الرَّقِيمِ", "اللوح المكتوب فيه أسماء أهل الكهف."),
+    (18, 18, "الْوَصِيدِ", "فناء الكهف وبابه."), (24, 35, "مِشْكَاةٍ", "كوة في الحائط يُوضع فيها المصباح."),
+    (36, 39, "الْعُرْجُونِ", "أصل عذق النخلة إذا يبس وتقوس."), (67, 3, "طِبَاقًا", "سماءً فوق سماء."),
+    (67, 3, "فُطُورٍ", "شقوق وصدوع."), (67, 4, "حَسِيرٌ", "منقطع كليل من طول النظر."),
+    (67, 15, "مَنَاكِبِهَا", "جوانبها وطرقها."), (78, 14, "ثَجَّاجًا", "منصباً بغزارة وتتابع."),
+    (83, 14, "رَانَ", "غطى قلوبهم الصدأ من الذنوب."), (94, 2, "وِزْرَكَ", "الثقل والعبء."),
+    (94, 3, "أَنقَضَ", "أثقل الظهر."), (94, 7, "فَانصَبْ", "اجتهد في العبادة والدعاء."),
+    (112, 2, "الصَّمَدُ", "السيد الكامل المقصود في الحوائج."), (112, 4, "كُفُوًا", "مماثلاً ونظيراً."),
+    (113, 3, "غَاسِقٍ", "الليل إذا اشتد ظلامه."), (114, 4, "الْخَنَّاسِ", "المتأخر المختفي عند ذكر الله."),
 ]
 cur.executemany("INSERT INTO gharib_words (surah_id, ayah_number, word, meaning) VALUES (?, ?, ?, ?)", gharib_seed)
 
 tadabbur_seed = [
-    ("فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا", "سورة الشرح: 5-6",
-     "نفقٌ مظلم يمشي فيه المسافر فيظن أن لا مخرج، لكنه كلما خطا خطوة رأى ضوءاً يتسلل. لم يقل الله (بعد العسر) بل قال (مع العسر)؛ أي أن الفرج مرافق للشدة في قلبها.",
-     "عسرٌ واحد معرف باللام، ويسران منكّران، ولن يغلب عسرٌ يسرين.",
-     "لو دخل العسر في جحر لتبعه اليسر حتى يخرجه منه.", "أثر مشهور عن السلف"),
-    ("أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ", "سورة الرعد: 28",
-     "كالسمكة التي تُنتشل من البحر وتوضع في إناء من ذهب؛ لا تسكن مهما تزيّن الإناء حتى تعود إلى الماء. كذلك القلب لا يسكن إلا بذكر خالقه.",
-     "الطمأنينة الحقيقية التي تذهب بالقلق لا تكون إلا بذكر الله واستحضار عظمته.",
-     "الذكر للقلب مثل الماء للسمك، فكيف يكون حال السمك إذا فارق الماء؟", "الإمام ابن تيمية"),
-    ("وَمَن يَتَّقِ اللَّهَ يَجْعَل لَّهُ مَخْرَجًا ۝ وَيَرْزُقْهُ مِنْ حَيْثُ لَا يَحْتَسِبُ", "سورة الطلاق: 2-3",
-     "ترك باب مالٍ حرامٍ كان يظنه رزقه الوحيد خوفاً من الله، فإذا بأبوابٍ من الرزق الطيب تُفتح له من طرق لم يخطط لها يوماً.",
-     "من التزم أوامر الله في ضيقه فتح الله له مخرجاً وساق إليه الرزق من غير حساب.",
-     "لو أُطبقت السماوات والأرض على عبدٍ فاتقى الله لجعل له من بينهما مخرجاً.", "الحسن البصري"),
-    ("قُلْ يَا عِبَادِيَ الَّذِينَ أَسْرَفُوا عَلَىٰ أَنفُسِهِمْ لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ", "سورة الزمر: 53",
-     "أب رحيم ينادي ابنه البعيد: لا تيأس فالباب ما زال مشرعاً. ناداهم الله بـ(يا عبادي) ليمحو اليأس من قلوب المذنبين.",
-     "مهما كثرت الذنوب فرحمة الله أوسع وباب التوبة مفتوح لكل تائب صادق.",
-     "هذه أرجى آية في كتاب الله لأن الله نسبهم إليه بقوله يا عبادي.", "الإمام ابن كثير"),
-    ("وَعَسَىٰ أَن تَكْرَهُوا شَيْئًا وَهُوَ خَيْرٌ لَّكُمْ", "سورة البقرة: 216",
-     "مسافر فاته القطار فغضب وحزن، وبعد ساعة علم أن القطار انقلب؛ فتحول حزنه إلى سجدة شكر.",
-     "قد يحجب الله عنك ما تحب ليصرف عنك ما لا تطيق أو يدّخر لك ما هو أعظم.",
-     "أقدار الله كلها رحمة، وإنما يؤتى العبد من قصر نظره.", "الإمام ابن القيم"),
-    ("وَلَسَوْفَ يُعْطِيكَ رَبُّكَ فَتَرْضَىٰ", "سورة الضحى: 5",
-     "وعدٌ إلهي يمسح كل تعبٍ مررت به في الطريق؛ عطاءٌ لا يكتفي بأن يكفيك، بل حتى ترضى وتطمئن.",
-     "سيرضيك الله في الدنيا بالنصر والسكينة وفي الآخرة بالدرجات والشفاعة.",
-     "إذا نزلت بك كربة فاقرأ سورة الضحى وتذكّر أن ربك ما ودّعك وما قلاك.", "من أقوال المفسرين"),
-    ("ادْعُونِي أَسْتَجِبْ لَكُمْ", "سورة غافر: 60",
-     "أبواب الملوك تُغلق وتحتاج وسائط، وباب ملك الملوك مفتوح في كل ثانية بلا حاجب ولا موعد.",
-     "وعد صادق بإجابة الدعاء متى أخلص الداعي وأيقن بالإجابة.",
-     "ما فتح الله لعبدٍ باب الدعاء إلا وهو يريد أن يعطيه.", "عمر بن الخطاب رضي الله عنه"),
-    ("إِنَّ اللَّهَ يُدَافِعُ عَنِ الَّذِينَ آمَنُوا", "سورة الحج: 38",
-     "كم من مكيدةٍ دُبّرت لك في الخفاء وأنت نائم، فصرفها الله عنك بلطفه قبل أن تصل إليك.",
-     "من تمام توكل المؤمن علمه أن الله يتولى الدفاع عنه وحفظه.",
-     "من أصلح ما بينه وبين الله كفاه الله ما بينه وبين الناس.", "سفيان بن عيينة"),
-    ("وَاصْبِرْ لِحُكْمِ رَبِّكَ فَإِنَّكَ بِأَعْيُنِنَا", "سورة الطور: 48",
-     "الطفل الصغير يمشي في الزحام مطمئناً ما دامت عين أبيه تراقبه؛ فكيف بمن يمشي في الحياة بعين الله وحفظه!",
-     "اصبر على الأذى والمشقة، فأنت تحت رعاية الله وحفظه المباشر.",
-     "من استشعر أنه بعين الله هان عليه كل بلاء.", "الإمام السعدي"),
-    ("فَفِرُّوا إِلَى اللَّهِ", "سورة الذاريات: 50",
-     "الناس تفرّ من الخطر إلى مكان آمن، ومن القلق إلى الطبيب؛ أما الخائف من الدنيا كلها فلا يجد أمانه إلا بالفرار إلى الله نفسه.",
-     "اهربوا من الفتن والهموم والذنوب إلى طاعة الله والاحتماء بجنابه.",
-     "الفرار من المخلوقين يكون بالابتعاد عنهم، والفرار إلى الله يكون بالاقتراب منه.", "القرطبي"),
-    ("وَهُوَ مَعَكُمْ أَيْنَ مَا كُنتُمْ", "سورة الحديد: 4",
-     "في السفر الطويل، في الغربة، في المستشفى ليلاً، في لحظة الوحدة؛ لست وحدك قط.",
-     "معية علمٍ وإحاطةٍ وتأييدٍ للمؤمنين في كل مكان وزمان.",
-     "من عرف الله في الرخاء عرفه الله في الشدة.", "حديث نبوي شريف"),
-    ("مَا أَنزَلْنَا عَلَيْكَ الْقُرْآنَ لِتَشْقَىٰ", "سورة طه: 2",
-     "القرآن لم ينزل ليكون عبئاً أو سبباً للحزن، بل نزل ليداوي القلوب المرهقة ويشرح الصدور.",
-     "القرآن مصدر سعادة وهداية وراحة لا مشقة وشقاء.",
-     "لا يشتكي القرآنُ ضيقَ صدرٍ قط إلا أزاحه.", "الشوكاني"),
+    ("فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا", "سورة الشرح: 5-6", "نفقٌ مظلم يظن السائر فيه ألا مخرج، لكن الفرج يسير في قلب الشدة نفسها.", "عسرٌ واحد ويسران منكّران، ولن يغلب عسر يسرين.", "لو دخل العسر في جحر لتبعه اليسر حتى يخرجه منه.", "أثر عن السلف"),
+    ("أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ", "سورة الرعد: 28", "القلب كالسمك لا يسكن إلا في مائه وهو ذكر الله.", "الطمأنينة الحقيقية لا تكون إلا بذكر الله.", "الذكر للقلب مثل الماء للسمك.", "ابن تيمية"),
+    ("وَمَن يَتَّقِ اللَّهَ يَجْعَل لَّهُ مَخْرَجًا ۝ وَيَرْزُقْهُ مِنْ حَيْثُ لَا يَحْتَسِبُ", "سورة الطلاق: 2-3", "من ترك الحرام خوفاً من الله فتح الله له من الرزق ما لم يخطر بباله.", "التقوى في الضيق مفتاح الفرج والرزق.", "لو أُطبقت السماوات والأرض على عبد فاتقى الله لجعل له مخرجاً.", "الحسن البصري"),
+    ("قُلْ يَا عِبَادِيَ الَّذِينَ أَسْرَفُوا عَلَىٰ أَنفُسِهِمْ لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ", "سورة الزمر: 53", "نسب المذنبين إليه بلفظ (يا عبادي) ليبدّد اليأس.", "باب التوبة مفتوح لكل تائب صادق.", "هذه أرجى آية في كتاب الله.", "ابن كثير"),
+    ("وَعَسَىٰ أَن تَكْرَهُوا شَيْئًا وَهُوَ خَيْرٌ لَّكُمْ", "سورة البقرة: 216", "كم من منع كان عين العطاء والحفظ.", "تدبير الله لعبده خير من تدبير العبد لنفسه.", "أقدار الله كلها رحمة.", "ابن القيم"),
+    ("وَلَسَوْفَ يُعْطِيكَ رَبُّكَ فَتَرْضَىٰ", "سورة الضحى: 5", "عطاء يتجاوز الكفاية حتى يبلغ الرضا التام.", "بشارة بالنصر والسكينة في الدارين.", "ما ودعك ربك وما قلاك.", "المفسرون"),
+    ("ادْعُونِي أَسْتَجِبْ لَكُمْ", "سورة غافر: 60", "باب ملك الملوك مفتوح بلا حاجب ولا موعد.", "وعد بإجابة دعاء المخلص.", "ما فتح الله لعبد باب الدعاء إلا وهو يريد أن يعطيه.", "عمر بن الخطاب"),
+    ("وَاصْبِرْ لِحُكْمِ رَبِّكَ فَإِنَّكَ بِأَعْيُنِنَا", "سورة الطور: 48", "من يمشي تحت رعاية الله وحفظه المباشر لا يخاف.", "أنت بعين الله وحفظه.", "من استشعر أنه بعين الله هان عليه البلاء.", "السعدي"),
 ]
 cur.executemany("INSERT INTO tadabbur_items (ayah, reference, story, tafsir, scholar_quote, scholar_name) VALUES (?, ?, ?, ?, ?, ?)", tadabbur_seed)
 
-mood_seed = [
-    ("ضيق وحزن", "🌧️", "لَا تَحْزَنْ إِنَّ اللَّهَ مَعَنَا", "التوبة: 40", "اللهم إني أسألك أن تجعل القرآن ربيع قلبي ونور صدري وجلاء حزني وذهاب همي.", "الحزن ضيف ثقيل لكنه لا يدوم لمن استشعر معية الله؛ ربك يرى دمعتك ولن يتركك وحدك."),
-    ("قلق وتوتر", "🌊", "هُوَ الَّذِي أَنزَلَ السَّكِينَةَ فِي قُلُوبِ الْمُؤْمِنِينَ", "الفتح: 4", "حسبي الله لا إله إلا هو عليه توكلت وهو رب العرش العظيم.", "ألقِ بأحمالك على المدبّر الحكيم؛ ما تقلق بشأنه الآن قد رتّبه الله بلطفه."),
-    ("تشتت وفتور", "🍂", "وَالَّذِينَ جَاهَدُوا فِينَا لَنَهْدِيَنَّهُمْ سُبُلَنَا", "العنكبوت: 69", "يا مقلب القلوب ثبّت قلبي على دينك، اللهم أعني على ذكرك وشكرك وحسن عبادتك.", "الفتور طبيعة بشرية؛ والمطلوب الآن خطوة صادقة صغيرة تعيد لقلبك اتزانه."),
-    ("فرح وشكر", "☀️", "لَئِن شَكَرْتُمْ لَأَزِيدَنَّكُمْ", "إبراهيم: 7", "الحمد لله الذي بنعمته تتم الصالحات، اللهم لك الحمد حتى ترضى.", "قيّد النعمة بالشكر؛ فالشكر يضاعف البركة ويحفظ الفرح."),
-    ("بحث عن الرزق", "🌱", "وَفِي السَّمَاءِ رِزْقُكُمْ وَمَا تُوعَدُونَ", "الذاريات: 22", "اللهم اكفني بحلالك عن حرامك وأغنني بفضلك عمن سواك.", "رزقك مكتوب باسمك ولن يأخذه غيرك؛ اسعَ بالأسباب واترك القلق على الرزاق."),
-    ("طلب التوبة", "🕊️", "إِنَّ اللَّهَ يُحِبُّ التَّوَّابِينَ وَيُحِبُّ الْمُتَطَهِّرِينَ", "البقرة: 222", "اللهم أنت ربي لا إله إلا أنت خلقتني وأنا عبدك أبوء بذنبي فاغفر لي.", "مجرد شعورك بالندم والرغبة في العودة دليل أن قلبك حي وأن الله يريدك."),
-    ("خوف من المستقبل", "🧭", "قُل لَّن يُصِيبَنَا إِلَّا مَا كَتَبَ اللَّهُ لَنَا هُوَ مَوْلَانَا", "التوبة: 51", "يا حي يا قيوم برحمتك أستغيث أصلح لي شأني كله ولا تكلني إلى نفسي طرفة عين.", "المستقبل بيد الذي حفظك في الماضي؛ فأحسن الظن بالله وامضِ مطمئناً."),
-    ("ظلم وقهر", "⚖️", "وَلَا تَحْسَبَنَّ اللَّهَ غَافِلًا عَمَّا يَعْمَلُ الظَّالِمُونَ", "إبراهيم: 42", "حسبي الله ونعم الوكيل، اللهم إني مغلوب فانتصر.", "دعوة المظلوم ليس بينها وبين الله حجاب، وحقك محفوظ عند من لا يظلم مثقال ذرة."),
-    ("وحدة وغربة", "🌙", "فَإِنِّي قَرِيبٌ ۖ أُجِيبُ دَعْوَةَ الدَّاعِ إِذَا دَعَانِ", "البقرة: 186", "اللهم آنس وحشتي بقربك واملأ قلبي بمحبتك.", "لست وحيداً وأنت مع القريب المجيب؛ قربه يغني عن كل البشر."),
-    ("مرض وألم", "🩹", "وَإِذَا مَرِضْتُ فَهُوَ يَشْفِينِ", "الشعراء: 80", "اللهم رب الناس أذهب البأس اشفِ أنت الشافي لا شفاء إلا شفاؤك.", "الألم يرفع درجاتك ويمحو خطاياك، والشفاء بيد الشافي الرحيم."),
-]
-cur.executemany("INSERT INTO mood_items (mood_title, emoji, ayah, reference, dua, comforting_message) VALUES (?, ?, ?, ?, ?, ?)", mood_seed)
-
 seerah_seed = [
-    ("مكة قبل البعثة", "عام الفيل والمولد المبارك", "571 م", "وُلد النبي محمد ﷺ في مكة في عام الفيل يتيماً، ونشأ في كفالة جده عبد المطلب ثم عمه أبي طالب في بيئة حفظه الله فيها من أدناس الجاهلية.", "الله يهيّئ عظماء الأمة بالشدائد منذ الصغر لتشتد عزائمهم."),
-    ("مكة قبل البعثة", "الرضاعة في بني سعد وشق الصدر", "الطفولة", "أرضعته حليمة السعدية فحلت البركة في بيتها، ووقعت حادثة شق الصدر تطهيراً لقلبه ﷺ وتجهيزاً لتحمل الوحي.", "سلامة القلب ونقاؤه أساس كل خير وعطاء."),
-    ("مكة قبل البعثة", "الصادق الأمين وحلف الفضول", "الشباب", "عُرف بين قريش بالصدق والأمانة حتى صاروا يودعون أموالهم عنده، وشارك في حلف الفضول لنصرة المظلوم.", "الأخلاق الصادقة هي جواز المرور إلى قلوب الناس."),
-    ("مكة قبل البعثة", "تجارة خديجة والزواج المبارك", "25 عاماً", "خرج في تجارة السيدة خديجة رضي الله عنها إلى الشام فأبان عن أمانة نادرة، ثم تزوجها فكانت خير سند ومعين.", "الوفاء والشريك الصالح نعمتان لا تقدّران بثمن."),
-    ("مكة قبل البعثة", "تحكيم الحجر الأسود", "35 عاماً", "حين اختلفت قبائل قريش فيمن يضع الحجر الأسود، بسط رداءه ووضع الحجر وحملته كل قبيلة من طرف، فحسم فتنة كبرى بحكمة بالغة.", "القائد الحكيم يجمع المتنازعين على حل يحفظ كرامة الجميع."),
-    ("البعثة والدعوة السرية", "غار حراء ونزول الوحي", "1 للبعثة", "نزل جبريل عليه السلام بقوله تعالى (اقرأ باسم ربك الذي خلق)، فعاد يرتجف فثبتته خديجة بقولها: كلا والله ما يخزيك الله أبداً.", "من وصل الرحم وأعان الضعفاء حفظه الله وثبته عند المفاجآت."),
-    ("البعثة والدعوة السرية", "دار الأرقم وبناء الجيل الأول", "1-3 للبعثة", "انطلقت التربية القرآنية في دار الأرقم بن أبي الأرقم سراً، فتكوّن جيل فريد من السابقين كأبي بكر وخديجة وعلي وزيد وبلال.", "البناء الهادئ المتين في الخفاء هو سر الصمود في العلن."),
-    ("الدعوة الجهرية", "الصدع بالحق على جبل الصفا", "4 للبعثة", "أمر الله نبيه بالجهر بالدعوة: (فاصدع بما تؤمر)، فجمع قريشاً على جبل الصفا وبلّغ الرسالة بوضوح وشجاعة.", "التبليغ الواضح مع الأدب والحكمة واجب صاحب الرسالة."),
-    ("الدعوة الجهرية", "ثبات المستضعفين والهجرة إلى الحبشة", "5 للبعثة", "تحمل الصحابة كبلال وآل ياسر أشد التعذيب، فأذن النبي ﷺ بالهجرة إلى النجاشي ملك الحبشة العادل.", "البحث عن بيئة آمنة للدين والعقل من سنن الأنبياء."),
-    ("الدعوة الجهرية", "حصار شِعب أبي طالب", "7-9 للبعثة", "قاطعت قريش بني هاشم ثلاث سنوات حتى أكلوا ورق الشجر، فثبت النبي ﷺ وأصحابه حتى نقض الله الصحيفة.", "الصبر الجماعي في الابتلاءات يحفظ كرامة الدعوة."),
-    ("عام الحزن والإسراء", "وفاة أبي طالب وخديجة رضي الله عنها", "10 للبعثة", "فقد النبي ﷺ ناصره الخارجي عمه وسنده الداخلي زوجته خديجة في عام واحد، ثم اشتد أذى الطائف.", "بعد أشد الأزمات تأتي أعظم المنح الإلهية."),
-    ("عام الحزن والإسراء", "رحلة الطائف ودعاء المستضعف", "10 للبعثة", "ردّه أهل الطائف بالحجارة فأوى إلى بستان ودعا دعاءه الخالد: (إن لم يكن بك غضب عليّ فلا أبالي)، ورفض أن يُطبِق الله عليهم الجبلين.", "الرحمة بالجهال ورجاء هداية الأجيال سمة القلوب الكبيرة."),
-    ("عام الحزن والإسراء", "الإسراء والمعراج وفرض الصلاة", "11 للبعثة", "أُكرم النبي ﷺ برحلة الإسراء إلى المسجد الأقصى ثم المعراج إلى السماوات العلا حيث فُرضت الصلوات الخمس مباشرة.", "الصلاة هي معراج المؤمن اليومي ومصدر راحته وقوته."),
-    ("تمهيد الهجرة", "بيعة العقبة الأولى والثانية", "12-13 للبعثة", "بايع وفد الأنصار النبي ﷺ على النصرة والحماية في العقبة، وأرسل معهم مصعب بن عمير أول سفير في الإسلام.", "اختيار الدعاة الحكماء يفتح المدن بالقرآن قبل السيوف."),
-    ("الهجرة النبوية", "التخطيط للهجرة والغار", "1 هـ", "اتخذ النبي ﷺ كل الأسباب: الدليل والراحلة والتموين والكتمان، ومع ذلك قال لأبي بكر في الغار: (ما ظنك باثنين الله ثالثهما).", "الأخذ الكامل بالأسباب مع كمال التوكل على الله."),
-    ("بناء الدولة", "بناء المسجد النبوي والمؤاخاة", "1 هـ", "أول عملين في المدينة: بناء المسجد النبوي ليكون مركز العبادة والقيادة، والمؤاخاة بين المهاجرين والأنصار.", "المجتمع القوي يقوم على الصلة بالله والتكافل بين أفراده."),
-    ("بناء الدولة", "وثيقة المدينة وتحويل القبلة", "1-2 هـ", "أرسى النبي ﷺ أول دستور ينظم التعايش في المدينة، ثم تحولت القبلة نحو الكعبة المشرفة استجابة لشوق قلبه.", "الوضوح في الحقوق والواجبات أساس استقرار الأوطان."),
-    ("الغزوات الكبرى", "غزوة بدر الكبرى (يوم الفرقان)", "2 هـ", "انتصر 314 مؤمناً مع قلة العدة على ألف مقاتل بتأييد الملائكة وبفضل الشورى والدعاء والإخلاص.", "النصر من عند الله يؤتى لأهل الصدق واليقين والشورى."),
-    ("الغزوات الكبرى", "غزوة أحد ودرس الرماة", "3 هـ", "نال المسلمون النصر أولاً، فلما خالف الرماة أمر النبي ﷺ انقلبت الكفة، وتعلّم المسلمون خطورة مخالفة القيادة والتنازع.", "طاعة التوجيهات والثبات على المهام أهم من الغنائم العاجلة."),
-    ("الغزوات الكبرى", "غزوة الأحزاب (الخندق)", "5 هـ", "أشار سلمان الفارسي بحفر الخندق، وتكاتف المسلمون في الجوع والبرد، فأرسل الله ريحاً وجنوداً هزمت الأحزاب.", "الإبداع والاستفادة من الخبرات والتعاون يذلّلان أعظم الأخطار."),
-    ("الفتوحات والحكمة", "صلح الحديبية وبيعة الرضوان", "6 هـ", "قبل النبي ﷺ شروطاً بدت قاسية ظاهراً حقناً للدماء ونشراً للدعوة في السلم، فسماه الله فتحاً مبيناً.", "المصلحة الاستراتيجية البعيدة أولى من الانتصار العاطفي العاجل."),
-    ("الفتوحات والحكمة", "مراسلة الملوك وغزوة خيبر", "7 هـ", "بعث النبي ﷺ رسله إلى هرقل وكسرى والمقوقس معلناً عالمية الإسلام، وفتح الله حصون خيبر.", "الإسلام رسالة رحمة عالمية تخاطب كل الشعوب."),
-    ("الفتوحات والحكمة", "غزوة مؤتة وقيادة خالد بن الوليد", "8 هـ", "ثبت 3 آلاف مسلم أمام جيش ضخم، وقاد خالد بن الوليد انسحاباً عبقرياً حفظ الجيش.", "الشجاعة مع حسن التقدير العسكري حفظ للأرواح."),
-    ("الفتح الأكبر", "فتح مكة: اذهبوا فأنتم الطلقاء", "8 هـ", "دخل النبي ﷺ مكة فاتحاً مطأطئاً رأسه تواضعاً، وحطم الأصنام وعفا عن أهل مكة، فدخل الناس في دين الله أفواجاً.", "التواضع والعفو عند المقدرة يفتحان القلوب بعد فتح المدن."),
-    ("الفتح الأكبر", "غزوة حنين وثبات القلة", "8 هـ", "أُعجب بعضهم بكثرتهم فانهزموا أولاً، ثم ثبت النبي ﷺ ونادى في الأنصار والمهاجرين حتى نصرهم الله.", "الكثرة بلا اعتماد على الله لا تغني شيئاً."),
-    ("ختام الرسالة", "غزوة تبوك (ساعة العسرة)", "9 هـ", "خرج المسلمون في الحر الشديد والبعد والمسغبة إلى تبوك، فتسابق الصحابة في البذل والإنفاق.", "الامتحان الحقيقي للإيمان يظهر وقت المشقة والحر والضيق."),
-    ("ختام الرسالة", "عام الوفود", "9 هـ", "توافدت قبائل العرب من كل مكان معلنة إسلامها وتعلم دينها على يد النبي ﷺ.", "صدق البلاغ وصبر السنوات يثمر انتشار الحق."),
-    ("ختام الرسالة", "حجة الوداع وخطبة الحقوق", "10 هـ", "خطب النبي ﷺ في أكثر من مئة ألف حاج مقرراً حرمة الدماء والأموال والأعراض وحقوق النساء والأخوة الإنسانية.", "مبادئ العدالة والكرامة في الإسلام خالدة لكل زمان."),
-    ("ختام الرسالة", "أيام المرض والوصايا الأخيرة", "11 هـ", "أوصى في مرضه بالصلاة وما ملكت أيمانكم، وبمحبة الأنصار، وحسن الظن بالله، وبالابتعاد عن اتخاذ القبور مساجد.", "أهم القضايا في حياة المؤمن ما يوصى به عند الوداع."),
-    ("ختام الرسالة", "الرفيق الأعلى", "12 ربيع الأول 11 هـ", "انتقل النبي ﷺ إلى الرفيق الأعلى بعد أن أدى الأمانة وبلغ الرسالة، وتركنا على المحجة البيضاء.", "محبة النبي ﷺ الحقيقية تكون باتباع سنته وهديه."),
+    ("مكة قبل البعثة", "عام الفيل والمولد المبارك", "571 م", "وُلد النبي ﷺ في مكة عام الفيل يتيماً ونشأ في كفالة جده عبد المطلب ثم عمه أبي طالب، فحفظه الله من أدناس الجاهلية وهيأه للرسالة العظيمة.", "الله يهيئ عظماء الأمة بالشدائد منذ الصغر."),
+    ("مكة قبل البعثة", "الصادق الأمين وحلف الفضول", "الشباب", "عُرف بين قريش بالصدق والأمانة فكانوا يودعون أموالهم عنده، وشارك في حلف الفضول لنصرة المظلوم.", "الأخلاق الصادقة هي جواز المرور إلى قلوب الناس."),
+    ("البعثة والوحي", "غار حراء وبداية النور", "1 للبعثة", "نزل جبريل بقوله تعالى (اقرأ باسم ربك الذي خلق)، وثبتته السيدة خديجة رضي الله عنها بأعظم كلمات الوفاء.", "البيوت الصالحة أعظم سند في لحظات التغيير الكبرى."),
+    ("البعثة والوحي", "دار الأرقم والصدع بالدعوة", "1-4 للبعثة", "تأسس الجيل الأول في دار الأرقم سراً، ثم صدع بالحق على جبل الصفا وتحمل الصحابة الأذى بثبات عجيب.", "البناء الهادئ المتين في الخفاء هو سر الصمود في العلن."),
+    ("الابتلاءات", "الهجرة للحبشة وشِعب أبي طالب وعام الحزن", "5-10 للبعثة", "هاجر المستضعفون إلى النجاشي العادل، وحوصر بنو هاشم ثلاث سنوات، ثم توفي أبو طالب وخديجة واشتد أذى الطائف.", "بعد أشد الأزمات تأتي أعظم المنح الإلهية."),
+    ("المعجزة والتمهيد", "الإسراء والمعراج وبيعتا العقبة", "11-13 للبعثة", "أُسري بالنبي ﷺ إلى الأقصى وعُرج به حيث فُرضت الصلوات الخمس، ثم بايعه الأنصار في العقبة.", "الصلاة معراج المؤمن اليومي ومصدر قوته."),
+    ("الهجرة وبناء الدولة", "الهجرة إلى المدينة والمؤاخاة والدستور", "1 هـ", "اتخذ كل الأسباب مع كمال التوكل في الغار، وبنى المسجد النبوي وآخى بين المهاجرين والأنصار وكتب وثيقة المدينة.", "الأخذ الكامل بالأسباب مع كمال التوكل."),
+    ("الغزوات الكبرى", "بدر وأحد والأحزاب", "2-5 هـ", "انتصر المؤمنون يوم الفرقان ببدر، وتعلموا درس الطاعة في أحد، وحفروا الخندق بمشورة سلمان فهزم الله الأحزاب.", "الشورى والطاعة والتعاون تذلّل أعظم الأخطار."),
+    ("الحكمة والفتح", "صلح الحديبية وفتح مكة وحنین", "6-8 هـ", "قبل النبي ﷺ شروط الحديبية لبُعد نظره فكان فتحاً مبيناً، ثم دخل مكة فاتحاً متواضعاً قائلاً: اذهبوا فأنتم الطلقاء.", "العفو عند المقدرة يفتح القلوب بعد المدن."),
+    ("ختام الرسالة", "تبوك وحجة الوداع والرفيق الأعلى", "9-11 هـ", "جاهدوا في ساعة العسرة بتبوك، وخطب خطبة الحقوق في حجة الوداع، ثم التحق بالرفيق الأعلى بعد أن تركنا على المحجة البيضاء.", "محبة النبي ﷺ الحقيقية باتباع سنته وهديه."),
 ]
 cur.executemany("INSERT INTO seerah_stations (phase, title, year_label, summary, daily_lesson) VALUES (?, ?, ?, ?, ?)", seerah_seed)
 
 sahabah_seed = [
-    ("العشرة المبشرون", "أبو بكر الصديق رضي الله عنه", "أول من آمن من الرجال ورفيق الغار", "صدق النبي ﷺ بلا تردد في البعثة والإسراء والمعراج، وأنفق ماله كله في سبيل الله، وثبّت الأمة في حروب الردة وجمع القرآن.", "اليقين الراسخ والثبات وقت الفتن علامة الصدّيقين."),
-    ("العشرة المبشرون", "عمر بن الخطاب رضي الله عنه", "الفاروق في العدل والهيبة", "أعز الله بإسلامه الدعوة، وكان يتفقد الرعية ليلاً ويحمل الدقيق للأيتام على ظهره، وفي عهده فُتحت الأمصار وأُسست الدواوين.", "العدل أساس الملك، والرحمة بالضعفاء شرف القوة."),
-    ("العشرة المبشرون", "عثمان بن عفان رضي الله عنه", "ذو النورين والحياء والإنفاق", "تزوج ابنتي النبي ﷺ، واشترى بئر رومة للمسلمين، وجهّز جيش العسرة في تبوك، وجمع الأمة على مصحف واحد.", "الحياء زينة الإيمان والمال الصالح جسر إلى الجنة."),
-    ("العشرة المبشرون", "علي بن أبي طالب رضي الله عنه", "فدائي الهجرة وباب العلم والقضاء", "نام في فراش النبي ﷺ ليلة الهجرة مفادياً بنفسه، وحمل الراية في خيبر، وكان مضرب المثل في الفقه والشجاعة والزهد.", "الشجاعة مع العلم والتواضع تصنع شخصية لا تُنسى."),
-    ("العشرة المبشرون", "طلحة بن عبيد الله رضي الله عنه", "الشهيد الحي وفدائي أحد", "وقى النبي ﷺ بيده يوم أحد حتى شُلّت أصابعه، ولُقّب بطلحة الخير والفياض لكثرة جوده.", "بذل النفس في حماية الحق أعلى درجات الوفاء."),
-    ("العشرة المبشرون", "الزبير بن العوام رضي الله عنه", "حواري رسول الله ﷺ", "أول من سلّ سيفاً في الإسلام، وقاتل يوم الخندق وأحد ومصر ببسالة منقطعة النظير، وكان من أصحاب الأمانة العالية.", "الشجاعة الحقيقية مرتبطة بالعفة والأمانة."),
-    ("العشرة المبشرون", "عبد الرحمن بن عوف رضي الله عنه", "التاجر الأمين والمنفق السخي", "دخل المدينة فقيراً فقال: دلوني على السوق، فبارك الله له حتى أنفق قوافل كاملة في سبيل الله وباع ماله لخدمة أمهات المؤمنين.", "الكسب الحلال بالكد والاجتهاد يبارك الله فيه."),
-    ("العشرة المبشرون", "سعد بن أبي وقاص رضي الله عنه", "أول من رمى بسهم وفاتح القادسية", "برّ أمه رغم مقاطعتها له مع ثباته على الإسلام، وقال له النبي ﷺ: ارمِ سعد فداك أبي وأمي، وقاد فتح العراق.", "بر الوالدين مع الثبات على الدين يجمعان خيري الدنيا والآخرة."),
-    ("العشرة المبشرون", "سعيد بن زيد رضي الله عنه", "الزاهد المستجاب الدعوة", "أسلم مبكراً وهاجر وشهد المشاهد كلها، ولما ظُلم في أرض دعا الله فكشف الله ظلمه بآية واضحة.", "إياك وظلم الناس فإن دعوة الصادق المظلوم مسموعة."),
-    ("العشرة المبشرون", "أبو عبيدة بن الجراح رضي الله عنه", "أمين هذه الأمة", "نزع حلقتي المغفر من وجنة النبي ﷺ يوم أحد بأسنانه فسقطت ثنيتاه، وتولى قيادة فتح الشام في زهد عجيب.", "الأمانة والتجرد للمهمة سر توفيق القادة."),
-    ("المهاجرون", "مصعب بن عمير رضي الله عنه", "أول سفير في الإسلام", "ترك ترف مكة ليُقرئ أهل المدينة القرآن، فأسلمت المدينة على يديه، واستشهد يوم أحد ولم يجدوا ما يغطي رأسه ورجليه معاً.", "الرسالة الكبرى تستحق التضحية بمتاع الدنيا."),
-    ("المهاجرون", "بلال بن رباح رضي الله عنه", "مؤذن الإسلام وصبر أحدٌ أحد", "عُذّب في صحراء مكة بالحجارة فما زاد على قوله: أحدٌ أحد، حتى صار صوته شعار الصلاة في المدينة ومكة.", "ثبات المبدأ يرفع صاحبه فوق كل الموازين."),
-    ("المهاجرون", "صهيب الرومي رضي الله عنه", "ربح البيع أبا يحيى", "تنازل لقريش عن كل ماله ليهاجر إلى الله ورسوله، فأنزل الله فيه الثناء وبشّره النبي بربح الصفقة.", "من ترك شيئاً لله عوضه الله خيراً منه."),
-    ("المهاجرون", "سلمان الفارسي رضي الله عنه", "الباحث عن الحقيقة", "طاف البلدان بحثاً عن الحق حتى وجد النبي ﷺ في المدينة، واقترح فكرة الخندق التي أنقذت المدينة.", "طلب الحق يستحق السفر والصبر والتعلم المستمر."),
-    ("المهاجرون", "خالد بن الوليد رضي الله عنه", "سيف الله المسلول", "لم يُهزم في معركة قط في الجاهلية ولا الإسلام، وقاد فتح الشام والعراق، وتنازل عن الإمارة لجندي مطيع.", "طاعة القيادة والإخلاص لله أعظم من المناصب."),
-    ("المهاجرون", "جعفر بن أبي طالب رضي الله عنه", "ذي الجناحين وسفير الحبشة", "دافع عن الإسلام أمام النجاشي بأجمل بيان، وقاتل في مؤتة حتى قطعت يداه فاحتضن الراية بعضديه.", "البيان الحكيم في السلم والشجاعة الكاملة في الميدان."),
-    ("المهاجرون", "عبد الله بن مسعود رضي الله عنه", "صاحب السواد وأقرأ الناس للقرآن", "أول من جهر بالقرآن عند الكعبة، وقال النبي ﷺ: من أحب أن يقرأ القرآن غضاً كما أنزل فليقرأه على قراءة ابن أم عبد.", "نور القرآن يرفع الضعيف ليكون إماماً للعلماء."),
-    ("الأنصار", "سعد بن معاذ رضي الله عنه", "اهتز لموته عرش الرحمن", "أسلم فأسلمت قبيلته في يوم واحد، وثبت في بدر والخندق، وحكم في بني قريظة بحكم الله من فوق سبع سماوات.", "صدق الولاء لله ونبيه يرفع المقام عند الله."),
-    ("الأنصار", "أنس بن مالك رضي الله عنه", "خادم رسول الله ﷺ", "خدم النبي ﷺ عشر سنين فقال: والله ما قال لي أفٍ قط، ولا لم فعلت كذا، ودعا له بالبركة في المال والولد والعمر.", "القرب من الصالحين وخدمتهم تورث بركة العمر."),
-    ("الأنصار", "أبيّ بن كعب رضي الله عنه", "سيد القراء", "قال له النبي ﷺ: إن الله أمرني أن أقرأ عليك (لم يكن الذين كفروا)، فبكى أن الله سماه باسمه في الملأ الأعلى.", "أهل القرآن لهم ذكر وشرف خاص في السماء."),
-    ("الأنصار", "معاذ بن جبل رضي الله عنه", "أعلم الأمة بالحلال والحرام", "أرسله النبي ﷺ إلى اليمن قاضياً ومعلماً، وقال له: والله إني لأحبك يا معاذ.", "العلم النافع المقترن بحسن الخلق يفتح القلوب."),
-    ("الأنصار", "أبو أيوب الأنصاري رضي الله عنه", "مضيف النبي ﷺ ومجاهد القسطنطينية", "استضاف النبي ﷺ في بيته عند الهجرة، وظل يجاهد حتى بلغ الثمانين ودُفن عند أسوار القسطنطينية.", "الهمة العالية لا تقف عند سن معين."),
-    ("الصحابيات", "خديجة بنت خويلد رضي الله عنها", "أم المؤمنين الأولى وسند البدايات", "صدقت النبي ﷺ حين كذبه الناس، وآوته بمالها، وبشّرها جبريل ببيت في الجنة لا صخب فيه ولا نصب.", "الوقوف بجانب الحق في بدايته الصعبة لا يُنسى أبداً."),
-    ("الصحابيات", "عائشة بنت أبي بكر رضي الله عنهما", "فقيهة الأمة وحافظة السنة", "روت آلاف الأحاديث وكانت مرجعاً لكبار الصحابة في الفقه والتفسير والطب والأدب.", "علم المرأة المسلمة ركيزة أساسية في بناء الأمة."),
-    ("الصحابيات", "فاطمة الزهراء رضي الله عنها", "سيدة نساء أهل الجنة", "بضعة من النبي ﷺ، صبرت على شظف العيش والخدمة وكانت أشبه الناس بسمت النبي وحديثه.", "الشرف الحقيقي في الصبر والعفاف والصلة بالله."),
-    ("الصحابيات", "أسماء بنت أبي بكر رضي الله عنهما", "ذات النطاقين وثبات الموقف", "نقلت الطعام سراً إلى الغار وشقّت نطاقها، وربّت ابنها عبد الله بن الزبير على العزة حتى الممات.", "شجاعة المرأة وحكمتها تحمي المشاريع الكبرى."),
-    ("الصحابيات", "نسيبة بنت كعب (أم عمارة) رضي الله عنها", "المدافعة عن النبي يوم أحد", "قاتلت بالسيف والترس حول النبي ﷺ يوم أحد حتى جُرحت اثني عشر جرحاً.", "الغيرة على الدين تدفع للأعمال العظيمة."),
-    ("مواقف في التضحية والعدل", "أبو ذر الغفاري رضي الله عنه", "الزاهد الصادق", "أعلن إسلامه في المسجد الحرام جهراً رغم الضرب، وعاش زاهداً صادق اللهجة لا تأخذه في الحق لومة لائم.", "الصدق والزهد يحرران الإنسان من الخوف والعبودية للمال."),
-    ("مواقف في التضحية والعدل", "حذيفة بن اليمان رضي الله عنه", "أمين سر النبي ﷺ", "حفظ أسماء المنافقين ولم يفشِ سراً، وسار في ليلة الخندق العاصفة بأمر النبي ليأتي بأخبار القوم.", "حفظ الأسرار وتنفيذ المهام الصعبة سمة الثقات."),
-    ("مواقف في التضحية والعدل", "ثابت بن قيس رضي الله عنه", "خطيب الأنصار وشهيد اليمامة", "خاف أن يحبط عمله لجهارة صوته فبشره النبي بالجنة، وحفر لنفسه يوم اليمامة ليثبت ولا يفر.", "الحذر من حبط العمل مع الثبات في الشدائد سمة المؤمنين."),
+    ("العشرة المبشرون", "أبو بكر الصديق رضي الله عنه", "أعظم الناس تصديقاً وإنفاقاً", "صدق النبي ﷺ بلا تردد في البعثة والإسراء، وأنفق ماله كله في سبيل الله، وثبّت الأمة في حروب الردة وجمع القرآن.", "اليقين الراسخ والثبات وقت الفتن علامة الصديقين."),
+    ("العشرة المبشرون", "عمر بن الخطاب رضي الله عنه", "الفاروق في العدل والرحمة", "أعز الله بإسلامه الدعوة، وكان يتفقد الرعية ليلاً بنفسه ويحمل الدقيق للأيتام، وفُتحت في عهده الأمصار.", "العدل أساس الملك والرحمة بالضعفاء شرف القوة."),
+    ("العشرة المبشرون", "عثمان بن عفان رضي الله عنه", "ذو النورين والحياء والإنفاق", "اشترى بئر رومة للمسلمين، وجهّز جيش العسرة، وجمع الأمة على مصحف واحد.", "الحياء زينة الإيمان والمال الصالح جسر للجنة."),
+    ("العشرة المبشرون", "علي بن أبي طالب رضي الله عنه", "فدائي الهجرة وباب العلم", "نام في فراش النبي ﷺ ليلة الهجرة مفادياً بنفسه، وحمل الراية في خيبر، وكان إماماً في الفقه والقضاء والزهد.", "الشجاعة مع العلم والتواضع تصنع شخصية لا تُنسى."),
+    ("العشرة المبشرون", "طلحة والزبير وعبد الرحمن وسعد وسعيد وأبو عبيدة رضي الله عنهم", "بقية العشرة المبشرين بالجنة", "وقى طلحة النبي بيده يوم أحد، والزبير حواري النبي، وعبد الرحمن بن عوف التاجر المنفق، وسعد فاتح القادسية، وسعيد بن زيد مستجاب الدعوة، وأبو عبيدة أمين الأمة.", "كل واحد منهم قدوة في ميدان: الشجاعة، الأمانة، البذل، والبر."),
+    ("المهاجرون", "مصعب وبلال وصهيب وسلمان وخالد وجعفر وابن مسعود", "نخبة المهاجرين السابقين", "ترك مصعب ترف مكة ليُقرئ المدينة القرآن، وصبر بلال على العذاب قائلاً أحدٌ أحد، وباع صهيب ماله لله، وبحث سلمان عن الحق، ولم يُهزم خالد، وطار جعفر بجناحيه في الجنة، وجهر ابن مسعود بالقرآن.", "العقيدة الصادقة تصنع العجائب وترفع أصحابها."),
+    ("الأنصار", "سعد بن معاذ وأنس وأبيّ بن كعب ومعاذ وأبو أيوب", "أنصار الله ورسوله", "اهتز لموت سعد عرش الرحمن، وخدم أنس النبي عشر سنين، وكان أبيّ سيد القراء، ومعاذ أعلم الأمة بالحلال والحرام، واستضاف أبو أيوب النبي عند قدومه المدينة.", "الوفاء ونصرة الحق يخلدان الذكر في الدنيا والآخرة."),
+    ("الصحابيات", "خديجة وعائشة وفاطمة وأسماء وأم عمارة", "عظيمات الإسلام", "سند البدايات خديجة، وفقيهة الأمة عائشة، وسيدة نساء الجنة فاطمة، وذات النطاقين أسماء، والمدافعة يوم أحد أم عمارة رضي الله عنهن أجمعين.", "للمرأة المسلمة دور قيادي وعلمي وجهادي مشرق في بناء الأمة."),
+    ("مواقف في التضحية والعدل", "أبو ذر وحذيفة وثابت بن قيس", "صدق اللسان وحفظ الأمانة", "جهر أبو ذر بالحق، وحفظ حذيفة سر النبي، وحفر ثابت بن قيس لقدميه يوم اليمامة حتى لا يفر.", "الصدق والأمانة والثبات عند الشدائد سمة الصالحين."),
 ]
 cur.executemany("INSERT INTO sahabah_stories (category, name, title, story, takeaway) VALUES (?, ?, ?, ?, ?)", sahabah_seed)
 
