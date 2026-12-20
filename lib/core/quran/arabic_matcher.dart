@@ -76,14 +76,11 @@ class ArabicQuranMatcher {
         ? expectedNorm.length
         : spokenNorm.length;
     if (maxLen <= 3) return dist <= 1;
-    return (1.0 - (dist / maxLen)) >= 0.72;
+    return (1.0 - (dist / maxLen)) >= 0.70;
   }
 
   static RecitationEvaluation evaluate(String targetText, String spokenText) {
-    final rawWords = targetText
-        .split(RegExp(r'\s+'))
-        .where((w) => normalize(w).isNotEmpty)
-        .toList();
+    final rawTokens = targetText.split(RegExp(r'\s+')).toList();
     final spokenWords = normalize(spokenText)
         .split(RegExp(r'\s+'))
         .where((w) => w.isNotEmpty)
@@ -92,21 +89,26 @@ class ArabicQuranMatcher {
     final evaluations = <WordEvaluation>[];
     int spokenIdx = 0;
     int correctCount = 0;
+    int countableWords = 0;
     String? nextExpected;
 
-    for (int i = 0; i < rawWords.length; i++) {
-      final orig = rawWords[i];
-      final expNorm = normalize(orig);
+    for (final raw in rawTokens) {
+      final expNorm = normalize(raw);
+      if (expNorm.isEmpty) {
+        evaluations.add(WordEvaluation(raw, WordMatchStatus.correct));
+        continue;
+      }
+      countableWords++;
 
       if (spokenIdx >= spokenWords.length) {
-        nextExpected ??= orig;
-        evaluations.add(WordEvaluation(orig, WordMatchStatus.pending));
+        nextExpected ??= raw;
+        evaluations.add(WordEvaluation(raw, WordMatchStatus.pending));
         continue;
       }
 
       bool matched = false;
       for (int look = 0;
-          look < 3 && (spokenIdx + look) < spokenWords.length;
+          look < 4 && (spokenIdx + look) < spokenWords.length;
           look++) {
         if (_wordsMatch(expNorm, spokenWords[spokenIdx + look])) {
           matched = true;
@@ -117,10 +119,10 @@ class ArabicQuranMatcher {
 
       if (matched) {
         correctCount++;
-        evaluations.add(WordEvaluation(orig, WordMatchStatus.correct));
+        evaluations.add(WordEvaluation(raw, WordMatchStatus.correct));
       } else {
-        nextExpected ??= orig;
-        evaluations.add(WordEvaluation(orig, WordMatchStatus.incorrect));
+        nextExpected ??= raw;
+        evaluations.add(WordEvaluation(raw, WordMatchStatus.incorrect));
         spokenIdx++;
       }
     }
@@ -128,9 +130,9 @@ class ArabicQuranMatcher {
     return RecitationEvaluation(
       words: evaluations,
       correctCount: correctCount,
-      totalWords: rawWords.length,
+      totalWords: countableWords,
       nextExpectedWord: nextExpected,
-      isCompleted: rawWords.isNotEmpty && correctCount == rawWords.length,
+      isCompleted: countableWords > 0 && correctCount >= countableWords,
     );
   }
 }
