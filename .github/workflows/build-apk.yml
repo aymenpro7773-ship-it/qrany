@@ -12,7 +12,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Python & Build Offline Library SQLite DB
+      - name: Setup Python & Build Full Offline SQLite DB
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -30,7 +30,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Configure Google Maven Central Mirror (Keep Plugin Portal)
+      - name: Configure Google Maven Central Mirror
         run: |
           mkdir -p ~/.gradle/init.d
           cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
@@ -161,11 +161,11 @@ jobs:
         run: |
           flutter pub get
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk ayat-super-app-v1.0.apk
+          cp build/app/outputs/flutter-apk/app-release.apk ayat-super-app-v2.0.apk
 
       - name: Upload Downloadable APK
         uses: actions/upload-artifact@v4
         with:
           name: ayat-super-app-apk
-          path: ayat-super-app-v1.0.apk
+          path: ayat-super-app-v2.0.apk
           retention-days: 90
