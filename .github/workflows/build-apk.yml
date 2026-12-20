@@ -97,6 +97,11 @@ jobs:
           cp _backup/pubspec.yaml pubspec.yaml
           rm -rf _backup
 
+      - name: Generate Custom Islamic App Icon
+        run: |
+          pip install pillow
+          python scripts/generate_app_icon.py
+
       - name: Configure Android Permissions & Gradle Desugaring
         run: |
           python3 - << 'EOF'
