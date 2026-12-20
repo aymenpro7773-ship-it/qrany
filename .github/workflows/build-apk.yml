@@ -1,0 +1,160 @@
+name: Build Ayat Native Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build_apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python & Build Offline Library SQLite DB
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/build_library_db.py
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Configure Google Maven Central Mirror (Fix 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def rewriteRepos = { RepositoryHandler repos ->
+              repos.withType(MavenArtifactRepository).configureEach { r ->
+                  def u = r.url?.toString() ?: ''
+                  if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
+                      r.url = uri(mirrorUrl)
+                  }
+              }
+          }
+          def prependMirror = { RepositoryHandler repos ->
+              rewriteRepos(repos)
+              if (repos.findByName('GoogleCentralMirror') == null) {
+                  def m = repos.maven {
+                      name = 'GoogleCentralMirror'
+                      url = uri(mirrorUrl)
+                  }
+                  repos.remove(m)
+                  repos.addFirst(m)
+              }
+          }
+          beforeSettings { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              prependMirror(settings.buildscript.repositories)
+          }
+          settingsEvaluated { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              prependMirror(settings.buildscript.repositories)
+              try {
+                  prependMirror(settings.dependencyResolutionManagement.repositories)
+              } catch (ignored) {}
+          }
+          allprojects {
+              buildscript {
+                  rewriteRepos(repositories)
+              }
+              rewriteRepos(repositories)
+          }
+          EOF
+
+      - name: Generate Native Mobile Folders (Android & iOS Only)
+        run: |
+          mkdir -p _backup
+          cp -r lib _backup/lib
+          cp -r assets _backup/assets
+          cp pubspec.yaml _backup/pubspec.yaml
+          flutter create --org com.ayat.superapp --project-name ayat_super_app --platforms=android,ios .
+          rm -rf lib pubspec.yaml
+          cp -r _backup/lib lib
+          cp -r _backup/assets assets
+          cp _backup/pubspec.yaml pubspec.yaml
+          rm -rf _backup
+
+      - name: Configure Android Permissions & Gradle Desugaring
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              m = f.read()
+
+          perms = """    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.VIBRATE" />"""
+
+          m = m.replace("<application", perms + "\n    <application", 1)
+
+          stt_query = """        <intent>
+                  <action android:name="android.speech.RecognitionService" />
+              </intent>"""
+          if "<queries>" in m:
+              m = m.replace("<queries>", "<queries>\n" + stt_query, 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(m)
+
+          kts_path = "android/app/build.gradle.kts"
+          groovy_path = "android/app/build.gradle"
+          if os.path.exists(kts_path):
+              with open(kts_path, "r", encoding="utf-8") as f:
+                  g = f.read()
+              g = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 23", g)
+              if "isCoreLibraryDesugaringEnabled" not in g:
+                  g = g.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in g:
+                  g += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+              with open(kts_path, "w", encoding="utf-8") as f:
+                  f.write(g)
+          elif os.path.exists(groovy_path):
+              with open(groovy_path, "r", encoding="utf-8") as f:
+                  g = f.read()
+              g = re.sub(r"minSdk\s+flutter\.minSdkVersion", "minSdk 23", g)
+              g = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 23", g)
+              if "coreLibraryDesugaringEnabled" not in g:
+                  g = g.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        coreLibraryDesugaringEnabled true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in g:
+                  g += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
+              with open(groovy_path, "w", encoding="utf-8") as f:
+                  f.write(g)
+          EOF
+
+      - name: Get Dependencies & Build Release APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ayat-super-app-v1.0.apk
+
+      - name: Upload Downloadable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ayat-super-app-apk
+          path: ayat-super-app-v1.0.apk
+          retention-days: 90
