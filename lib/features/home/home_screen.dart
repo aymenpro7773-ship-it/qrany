@@ -5,11 +5,12 @@ import '../../core/theme/app_themes.dart';
 import '../adhkar/adhkar_tasbih_screen.dart';
 import '../hadith/hadith_screen.dart';
 import '../hifz/hifz_recitation_screen.dart';
+import '../kids/kids_academy_screen.dart';
 import '../mood/mood_quran_screen.dart';
 import '../mushaf_wird/mushaf_wird_screen.dart';
 import '../notifications/ayat_notifications_screen.dart';
-import '../sahabah/sahabah_screen.dart';
-import '../seerah/seerah_screen.dart';
+import '../prophets_seerah/prophets_seerah_screen.dart';
+import '../quiz/islamic_quiz_screen.dart';
 import '../settings/appearance_settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -24,12 +25,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final state = AppScope.of(context);
     final pages = [
-      const _DashboardTab(),
-      const MushafWirdScreen(),
-      const HifzRecitationScreen(),
-      const HadithScreen(),
-      const AppearanceSettingsScreen(),
+      _DashboardTab(
+        onOpenWird: () => setState(() => _navIndex = 1),
+      ),
+      MushafWirdScreen(initialPage: state.wirdCurrentPage),
+      HifzRecitationScreen(initialPage: state.wirdCurrentPage),
+      const IslamicQuizScreen(),
+      const KidsAcademyScreen(),
     ];
 
     return Scaffold(
@@ -39,15 +43,15 @@ class _HomeScreenState extends State<HomeScreen> {
         onDestinationSelected: (i) => setState(() => _navIndex = i),
         destinations: const [
           NavigationDestination(
-              icon: Icon(Icons.home_rounded), label: 'الرئيسية'),
+              icon: Icon(Icons.mosque_rounded), label: 'الرئيسية'),
           NavigationDestination(
               icon: Icon(Icons.menu_book_rounded), label: 'المصحف'),
           NavigationDestination(
               icon: Icon(Icons.mic_rounded), label: 'التسميع'),
           NavigationDestination(
-              icon: Icon(Icons.library_books_rounded), label: 'الحديث'),
+              icon: Icon(Icons.quiz_rounded), label: 'اختبارات'),
           NavigationDestination(
-              icon: Icon(Icons.palette_rounded), label: 'المظاهر'),
+              icon: Icon(Icons.child_care_rounded), label: 'الأطفال'),
         ],
       ),
     );
@@ -55,7 +59,8 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _DashboardTab extends StatefulWidget {
-  const _DashboardTab();
+  final VoidCallback onOpenWird;
+  const _DashboardTab({required this.onOpenWird});
 
   @override
   State<_DashboardTab> createState() => _DashboardTabState();
@@ -76,6 +81,7 @@ class _DashboardTabState extends State<_DashboardTab> {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final theme = state.currentTheme;
+    final pct = (state.khatmahProgress * 100).toStringAsFixed(1);
 
     return SafeArea(
       child: ListView(
@@ -90,56 +96,121 @@ class _DashboardTabState extends State<_DashboardTab> {
                   Text('منصة آيات الإسلامية',
                       style: AppThemes.buildTextStyle(
                           fontId: state.uiFontId,
-                          fontSize: 22,
+                          fontSize: 23,
                           fontWeight: FontWeight.bold,
                           color: theme.primary)),
                   Text(
-                      'المكتبة المدمجة: ${_stats['ayahs'] ?? 6236} آية • ${_stats['hadiths'] ?? 24000}+ حديث',
-                      style:
-                          TextStyle(fontSize: 12, color: theme.textSecondary)),
+                    '${_stats['ayahs'] ?? 6236} آية • 4 تفاسير • ${_stats['hadiths'] ?? 36000}+ حديث',
+                    style: TextStyle(fontSize: 12, color: theme.textSecondary),
+                  ),
                 ],
               ),
               IconButton.filledTonal(
+                tooltip: 'المظاهر والخطوط',
                 onPressed: () => Navigator.push(
                     context,
                     MaterialPageRoute(
                         builder: (_) => const AppearanceSettingsScreen())),
-                icon: const Icon(Icons.color_lens_rounded),
+                icon: const Icon(Icons.palette_rounded),
               ),
             ],
           ),
           const SizedBox(height: 14),
+
+          // Royal Islamic Dashboard Card
           Container(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              gradient: LinearGradient(colors: [theme.primary, theme.secondary]),
+              borderRadius: BorderRadius.circular(24),
+              gradient: LinearGradient(
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+                colors: [theme.primary, theme.secondary],
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: theme.primary.withAlpha(65),
+                  blurRadius: 16,
+                  offset: const Offset(0, 8),
+                ),
+              ],
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('لوحة تقدمي الشخصي',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold)),
-                const SizedBox(height: 12),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _kpi('الوِرد', 'ص ${state.wirdCurrentPage}',
-                        '${state.wirdStreak} يوم'),
-                    _kpi('التسميع', '${state.hifzPoints} ن',
-                        '${state.recitedAyahs} آية'),
-                    _kpi('السيرة/صحابة', '${state.readSeerahIds.length}',
-                        '${state.readSahabahIds.length} صحابي'),
+                    SizedBox(
+                      width: 66,
+                      height: 66,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          CircularProgressIndicator(
+                            value: state.khatmahProgress,
+                            strokeWidth: 7,
+                            color: Colors.white,
+                            backgroundColor: Colors.white.withAlpha(55),
+                          ),
+                          Center(
+                            child: Text('$pct%',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('وِردك اليومي',
+                              style: TextStyle(
+                                  color: Colors.white70, fontSize: 13)),
+                          Text(
+                            'من ص ${state.wirdCurrentPage} إلى ص ${state.wirdEndPageToday}',
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 19,
+                                fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'التزام ${state.wirdStreak} أيام • ${state.hifzPoints} نقطة',
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: widget.onOpenWird,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: theme.primary,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                        icon: const Icon(Icons.menu_book_rounded),
+                        label: const Text('افتح المصحف على الورد'),
+                      ),
+                    ),
                   ],
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          const Text('الأقسام المتكاملة (بدون إنترنت)',
+
+          const SizedBox(height: 18),
+          const Text('الأقسام والموسوعات المتكاملة',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
           const SizedBox(height: 10),
           GridView.count(
@@ -148,50 +219,64 @@ class _DashboardTabState extends State<_DashboardTab> {
             physics: const NeverScrollableScrollPhysics(),
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
-            childAspectRatio: 1.25,
+            childAspectRatio: 1.24,
             children: [
-              _moduleCard(
+              _card(
                   context,
                   'إشعارات التدبّر',
-                  '${state.dailyNotifCount} إشعاراً يومياً',
+                  'الشكل والتصنيفات والقصص',
                   Icons.notifications_active_rounded,
                   theme.primary,
                   () => const AyatNotificationsScreen()),
-              _moduleCard(
+              _card(
                   context,
-                  'حالتك اليوم',
-                  'آيات ودعاء لمشاعرك',
+                  'كيف حالك اليوم؟',
+                  '20 حالة ومئات الآيات',
                   Icons.favorite_rounded,
                   const Color(0xFFC0564B),
                   () => const MoodQuranScreen()),
-              _moduleCard(
+              _card(
                   context,
-                  'التسميع الصوتي',
-                  'تصحيح وتلقين بالصوت',
-                  Icons.mic_rounded,
+                  'الأنبياء والسيرة',
+                  '25 نبياً + السيرة + 99 اسماً',
+                  Icons.auto_stories_rounded,
+                  const Color(0xFF1D4ED8),
+                  () => const ProphetsSeerahScreen()),
+              _card(
+                  context,
+                  'الحديث الشريف',
+                  '+36,000 حديث بالبحث',
+                  Icons.library_books_rounded,
+                  const Color(0xFF047857),
+                  () => const HadithScreen()),
+              _card(
+                  context,
+                  'اختبار الـ 1000 سؤال',
+                  'تحدٍ متجدد كل يوم',
+                  Icons.emoji_events_rounded,
                   theme.goldAccent,
-                  () => const HifzRecitationScreen()),
-              _moduleCard(
+                  () => const IslamicQuizScreen()),
+              _card(
                   context,
-                  'السيرة النبوية',
-                  'خط زمني تفاعلي',
-                  Icons.timeline_rounded,
-                  const Color(0xFF2B6CB0),
-                  () => const SeerahScreen()),
-              _moduleCard(
-                  context,
-                  'أعظم الصحابة',
-                  'قصص ومواقف خالدة',
-                  Icons.groups_rounded,
-                  const Color(0xFF2F855A),
-                  () => const SahabahScreen()),
-              _moduleCard(
+                  'أكاديمية الأطفال',
+                  'وضوء وصلاة بالرسوم والصوت',
+                  Icons.child_friendly_rounded,
+                  const Color(0xFFD97706),
+                  () => const KidsAcademyScreen()),
+              _card(
                   context,
                   'الأذكار والسبحة',
                   'حصن المسلم الكامل',
                   Icons.wb_twilight_rounded,
-                  const Color(0xFF805AD5),
+                  const Color(0xFF7C3AED),
                   () => const AdhkarTasbihScreen()),
+              _card(
+                  context,
+                  'المظاهر والخطوط',
+                  'الخط العثماني و5 سمات',
+                  Icons.color_lens_rounded,
+                  const Color(0xFF334155),
+                  () => const AppearanceSettingsScreen()),
             ],
           ),
         ],
@@ -199,28 +284,9 @@ class _DashboardTabState extends State<_DashboardTab> {
     );
   }
 
-  Widget _kpi(String title, String main, String sub) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-            color: Colors.black.withAlpha(45),
-            borderRadius: BorderRadius.circular(12)),
-        child: Column(
-          children: [
-            Text(title,
-                style: const TextStyle(color: Colors.white70, fontSize: 11)),
-            Text(main,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15)),
-            Text(sub,
-                style: const TextStyle(color: Colors.white70, fontSize: 11)),
-          ],
-        ),
-      );
-
-  Widget _moduleCard(BuildContext context, String title, String sub,
-      IconData icon, Color color, Widget Function() builder) {
+  Widget _card(BuildContext context, String title, String sub, IconData icon,
+      Color color, Widget Function() builder) {
+    final theme = AppScope.of(context).currentTheme;
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
@@ -233,7 +299,7 @@ class _DashboardTabState extends State<_DashboardTab> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               CircleAvatar(
-                backgroundColor: color.withAlpha(35),
+                backgroundColor: color.withAlpha(32),
                 child: Icon(icon, color: color),
               ),
               Column(
@@ -241,11 +307,10 @@ class _DashboardTabState extends State<_DashboardTab> {
                 children: [
                   Text(title,
                       style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 15)),
+                          fontWeight: FontWeight.bold, fontSize: 14.5)),
                   Text(sub,
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: AppScope.of(context).currentTheme.textSecondary)),
+                      style:
+                          TextStyle(fontSize: 11, color: theme.textSecondary)),
                 ],
               ),
             ],
