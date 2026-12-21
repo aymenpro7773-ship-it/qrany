@@ -28,6 +28,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache Android SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android
+            ~/Android/Sdk/platforms
+            ~/Android/Sdk/build-tools
+            ~/Android/Sdk/platform-tools
+            ~/Android/Sdk/cmdline-tools
+          key: android-sdk-35-${{ hashFiles('.github/workflows/build-apk.yml') }}
+
       - name: Configure Android SDK (API 35)
         shell: bash
         run: |
@@ -35,11 +46,6 @@ jobs:
 
           SDK_ROOT="$HOME/Android/Sdk"
           mkdir -p "$SDK_ROOT/cmdline-tools"
-
-          # نسخ المكونات الجاهزة إن وجدت دون الفشل على صلاحيات /usr/local
-          if [ -d "/usr/local/lib/android/sdk" ]; then
-            cp -rn /usr/local/lib/android/sdk/* "$SDK_ROOT/" 2>/dev/null || true
-          fi
 
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
@@ -53,12 +59,8 @@ jobs:
             rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
           fi
 
-          chmod -R u+rwX "$SDK_ROOT/cmdline-tools" 2>/dev/null || true
           chmod +x "$SDKMANAGER"
-
           SDKMANAGER_BIN="$(dirname "$SDKMANAGER")"
-          export ANDROID_HOME="$SDK_ROOT"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
 
           {
             echo "ANDROID_HOME=$SDK_ROOT"
@@ -74,10 +76,10 @@ jobs:
           export PATH="$SDK_ROOT/platform-tools:$SDKMANAGER_BIN:$SDK_ROOT/build-tools/35.0.0:$PATH"
 
           set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
           set -o pipefail
 
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build Debug APK
         shell: bash
@@ -95,7 +97,7 @@ jobs:
             WORKDIR="$FOUND_DIR"
           fi
 
-          echo "sdk.dir=$HOME/Android/Sdk" > "$WORKDIR/local.properties"
+          printf 'sdk.dir=%s\n' "$HOME/Android/Sdk" > "$WORKDIR/local.properties"
           chmod +x "$WORKDIR/gradlew"
           (cd "$WORKDIR" && ./gradlew assembleDebug)
 
