@@ -28,6 +28,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Cache Android SDK
         uses: actions/cache@v4
         with:
@@ -87,10 +90,10 @@ jobs:
           set -euo pipefail
 
           WORKDIR="project_src"
-          if [ ! -f "$WORKDIR/gradlew" ]; then
-            FOUND_DIR="$(find project_src -maxdepth 3 -name gradlew -exec dirname {} \; | head -n 1 || true)"
+          if [ ! -f "$WORKDIR/settings.gradle.kts" ] && [ ! -f "$WORKDIR/settings.gradle" ]; then
+            FOUND_DIR="$(find project_src -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) -exec dirname {} \; | head -n 1 || true)"
             if [ -z "$FOUND_DIR" ]; then
-              echo "ERROR: gradlew not found inside ayat_modified.zip" >&2
+              echo "ERROR: Android project root not found inside ayat_modified.zip" >&2
               ls -la project_src
               exit 1
             fi
@@ -98,8 +101,21 @@ jobs:
           fi
 
           printf 'sdk.dir=%s\n' "$HOME/Android/Sdk" > "$WORKDIR/local.properties"
-          chmod +x "$WORKDIR/gradlew"
-          (cd "$WORKDIR" && ./gradlew assembleDebug)
+
+          cd "$WORKDIR"
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            echo "gradlew missing — generating wrapper or building with gradle..."
+            gradle wrapper --no-daemon || true
+            if [ -f "./gradlew" ]; then
+              chmod +x ./gradlew
+              ./gradlew assembleDebug --no-daemon
+            else
+              gradle assembleDebug --no-daemon
+            fi
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
