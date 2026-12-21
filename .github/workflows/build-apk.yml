@@ -14,13 +14,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project zip
+      - name: Prepare project source
         shell: bash
         run: |
           set -euo pipefail
           rm -rf project_src
           mkdir -p project_src
-          unzip -q -o ayat_modified.zip -d project_src
+
+          if [ -f "ayat_modified.zip" ]; then
+            echo "Found ayat_modified.zip — extracting..."
+            unzip -q -o ayat_modified.zip -d project_src
+            echo "PROJECT_DIR=project_src" >> "$GITHUB_ENV"
+          else
+            echo "ayat_modified.zip not found in repo root — using checked-out project files."
+            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -89,12 +97,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          WORKDIR="project_src"
+          SEARCH_ROOT="${PROJECT_DIR:-.}"
+          WORKDIR="$SEARCH_ROOT"
+
           if [ ! -f "$WORKDIR/settings.gradle.kts" ] && [ ! -f "$WORKDIR/settings.gradle" ]; then
-            FOUND_DIR="$(find project_src -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) -exec dirname {} \; | head -n 1 || true)"
+            FOUND_DIR="$(find "$SEARCH_ROOT" -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) -exec dirname {} \; | head -n 1 || true)"
             if [ -z "$FOUND_DIR" ]; then
-              echo "ERROR: Android project root not found inside ayat_modified.zip" >&2
-              ls -la project_src
+              echo "ERROR: Android project root not found in $SEARCH_ROOT" >&2
+              ls -la "$SEARCH_ROOT"
               exit 1
             fi
             WORKDIR="$FOUND_DIR"
@@ -121,4 +131,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: "project_src/**/build/outputs/apk/debug/*.apk"
+          path: "**/build/outputs/apk/debug/*.apk"
