@@ -2,175 +2,122 @@ name: Build Ayat Native Android APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build_apk:
+  build-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8"
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python & Build Full Encyclopedia SQLite DB + Uthmani Font
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python scripts/build_library_db.py
+      - name: Locate or extract project ZIP
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Setup Java 17
+          # Check if a ZIP archive exists in the repository root (or one level deep)
+          ZIP_FILE="$(find . -maxdepth 2 -type f -iname '*.zip' ! -path './.git/*' | sort | head -n 1 || true)"
+
+          if [ -n "${ZIP_FILE}" ]; then
+            echo "Found ZIP archive: ${ZIP_FILE}"
+            rm -rf .ayat-build-src
+            mkdir -p .ayat-build-src
+            unzip -q -o "${ZIP_FILE}" -d .ayat-build-src
+
+            # Find the actual folder containing settings.gradle.kts & app/build.gradle.kts
+            FOUND_SETTINGS="$(find .ayat-build-src -maxdepth 4 -type f -name 'settings.gradle.kts' | head -n 1 || true)"
+            if [ -z "${FOUND_SETTINGS}" ]; then
+              echo "ERROR: ZIP does not contain settings.gradle.kts"
+              find .ayat-build-src -maxdepth 3
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "${FOUND_SETTINGS}")"
+          elif [ -f "settings.gradle.kts" ] && [ -f "app/build.gradle.kts" ]; then
+            echo "No ZIP found — building directly from repository root"
+            PROJECT_DIR="."
+          else
+            FOUND_SETTINGS="$(find . -maxdepth 3 -type f -name 'settings.gradle.kts' ! -path './.git/*' | head -n 1 || true)"
+            if [ -z "${FOUND_SETTINGS}" ]; then
+              echo "ERROR: Could not find settings.gradle.kts or a project .zip file"
+              ls -la
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "${FOUND_SETTINGS}")"
+          fi
+
+          echo "Resolved PROJECT_DIR=${PROJECT_DIR}"
+          echo "project_dir=${PROJECT_DIR}" >> "$GITHUB_OUTPUT"
+
+          # Verify essential project files and generated libraries
+          test -f "${PROJECT_DIR}/settings.gradle.kts"
+          test -f "${PROJECT_DIR}/build.gradle.kts"
+          test -f "${PROJECT_DIR}/app/build.gradle.kts"
+          test -f "${PROJECT_DIR}/app/src/main/AndroidManifest.xml"
+          test -d "${PROJECT_DIR}/app/src/main/assets/data"
+          echo "All core project files verified!"
+
+      - name: Set up JDK 17 (matches AGP 8.5.2 & Kotlin 2.0.21)
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - name: Configure Android SDK (API 35)
+        run: |
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
         with:
-          channel: 'stable'
-          cache: true
+          gradle-version: '8.7'
 
-      - name: Configure Google Maven Central Mirror
+      - name: Build Debug & Release APKs
+        working-directory: ${{ steps.resolve.outputs.project_dir }}
         run: |
-          mkdir -p ~/.gradle/init.d
-          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
-          def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
-          def prependGoogleMirror = { RepositoryHandler repos, boolean ensurePortal ->
-              repos.withType(MavenArtifactRepository).configureEach { r ->
-                  def u = r.url?.toString() ?: ''
-                  if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
-                      r.url = uri(mirrorUrl)
-                  }
-              }
-              if (ensurePortal && repos.isEmpty()) {
-                  repos.gradlePluginPortal()
-              }
-              if (repos.findByName('GoogleCentralMirror') == null) {
-                  def m = repos.maven {
-                      name = 'GoogleCentralMirror'
-                      url = uri(mirrorUrl)
-                      mavenContent { releasesOnly() }
-                  }
-                  repos.remove(m)
-                  repos.addFirst(m)
-              }
-              if (ensurePortal) {
-                  def hasPortal = repos.any { r ->
-                      (r instanceof MavenArtifactRepository) &&
-                      (r.url?.toString() ?: '').contains('plugins.gradle.org')
-                  }
-                  if (!hasPortal) {
-                      repos.gradlePluginPortal()
-                  }
-              }
-          }
-
-          settingsEvaluated { settings ->
-              prependGoogleMirror(settings.pluginManagement.repositories, true)
-              prependGoogleMirror(settings.buildscript.repositories, false)
-              try {
-                  prependGoogleMirror(settings.dependencyResolutionManagement.repositories, false)
-              } catch (ignored) {}
-          }
-
-          allprojects {
-              buildscript {
-                  prependGoogleMirror(repositories, false)
-              }
-              try {
-                  prependGoogleMirror(repositories, false)
-              } catch (ignored) {}
-          }
-          EOF
-
-      - name: Generate Native Mobile Folders (Android & iOS Only)
+      - name: Collect APKs
+        shell: bash
         run: |
-          mkdir -p _backup
-          cp -r lib _backup/lib
-          cp -r assets _backup/assets
-          cp pubspec.yaml _backup/pubspec.yaml
-          flutter create --org com.ayat.superapp --project-name ayat_super_app --platforms=android,ios .
-          rm -rf lib pubspec.yaml
-          cp -r _backup/lib lib
-          cp -r _backup/assets assets
-          cp _backup/pubspec.yaml pubspec.yaml
-          rm -rf _backup
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.resolve.outputs.project_dir }}"
+          rm -rf release-apks
+          mkdir -p release-apks
 
-      - name: Generate Custom Islamic App Icon
-        run: |
-          pip install pillow
-          python scripts/generate_app_icon.py
+          DEBUG_APK="$(find "${PROJECT_DIR}/app/build/outputs/apk/debug" -maxdepth 1 -name '*.apk' | head -n 1 || true)"
+          RELEASE_APK="$(find "${PROJECT_DIR}/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' | head -n 1 || true)"
 
-      - name: Configure Android Permissions & Gradle Desugaring
-        run: |
-          python3 - << 'EOF'
-          import os, re
+          if [ -n "${DEBUG_APK}" ]; then
+            cp "${DEBUG_APK}" release-apks/ayat-native-debug.apk
+          fi
+          if [ -n "${RELEASE_APK}" ]; then
+            cp "${RELEASE_APK}" release-apks/ayat-native-release.apk
+          fi
 
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          with open(manifest_path, "r", encoding="utf-8") as f:
-              m = f.read()
+          ls -lh release-apks/
 
-          perms = """    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-              <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-              <uses-permission android:name="android.permission.WAKE_LOCK" />
-              <uses-permission android:name="android.permission.VIBRATE" />"""
-
-          m = m.replace("<application", perms + "\n    <application", 1)
-
-          stt_query = """        <intent>
-                  <action android:name="android.speech.RecognitionService" />
-              </intent>"""
-          if "<queries>" in m:
-              m = m.replace("<queries>", "<queries>\n" + stt_query, 1)
-
-          with open(manifest_path, "w", encoding="utf-8") as f:
-              f.write(m)
-
-          kts_path = "android/app/build.gradle.kts"
-          groovy_path = "android/app/build.gradle"
-          if os.path.exists(kts_path):
-              with open(kts_path, "r", encoding="utf-8") as f:
-                  g = f.read()
-              g = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 23", g)
-              if "isCoreLibraryDesugaringEnabled" not in g:
-                  g = g.replace(
-                      "compileOptions {",
-                      "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
-                      1,
-                  )
-              if "desugar_jdk_libs" not in g:
-                  g += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
-              with open(kts_path, "w", encoding="utf-8") as f:
-                  f.write(g)
-          elif os.path.exists(groovy_path):
-              with open(groovy_path, "r", encoding="utf-8") as f:
-                  g = f.read()
-              g = re.sub(r"minSdk\s+flutter\.minSdkVersion", "minSdk 23", g)
-              g = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 23", g)
-              if "coreLibraryDesugaringEnabled" not in g:
-                  g = g.replace(
-                      "compileOptions {",
-                      "compileOptions {\n        coreLibraryDesugaringEnabled true",
-                      1,
-                  )
-              if "desugar_jdk_libs" not in g:
-                  g += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
-              with open(groovy_path, "w", encoding="utf-8") as f:
-                  f.write(g)
-          EOF
-
-      - name: Get Dependencies & Build Release APK
-        run: |
-          flutter pub get
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk ayat-super-app-v3.0.apk
-
-      - name: Upload Downloadable APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: ayat-super-app-apk
-          path: ayat-super-app-v3.0.apk
-          retention-days: 90
+          name: ayat-native-apks
+          path: release-apks/*.apk
+          retention-days: 30
