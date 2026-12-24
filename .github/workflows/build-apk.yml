@@ -9,7 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,14 +20,13 @@ jobs:
           set -euo pipefail
           rm -rf project_src
           mkdir -p project_src
-
-          ZIP_FILE="$(find . -maxdepth 1 -type f -name 'ayat_modified*.zip' | head -n 1 || true)"
+          ZIP_FILE="$(find . -maxdepth 1 -type f \( -name 'ayat-native-android*.zip' -o -name 'ayat_modified*.zip' -o -name 'ayat*.zip' \) | sort | head -n 1 || true)"
           if [ -n "$ZIP_FILE" ]; then
             echo "Found zip: $ZIP_FILE — extracting..."
             unzip -q -o "$ZIP_FILE" -d project_src
             echo "PROJECT_DIR=project_src" >> "$GITHUB_ENV"
           else
-            echo "No ayat_modified zip found in repo root — using checked-out project files."
+            echo "No ayat zip found in repo root — using checked-out project files."
             echo "PROJECT_DIR=." >> "$GITHUB_ENV"
           fi
 
@@ -37,8 +36,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
 
       - name: Cache Android SDK
         uses: actions/cache@v4
@@ -49,16 +50,14 @@ jobs:
             ~/Android/Sdk/build-tools
             ~/Android/Sdk/platform-tools
             ~/Android/Sdk/cmdline-tools
-          key: android-sdk-35-${{ hashFiles('.github/workflows/build-apk.yml') }}
+          key: android-sdk-37-36-${{ hashFiles('.github/workflows/build-apk.yml') }}
 
-      - name: Configure Android SDK (API 35)
+      - name: Configure Android SDK (API 37 / 36)
         shell: bash
         run: |
           set -euo pipefail
-
           SDK_ROOT="$HOME/Android/Sdk"
           mkdir -p "$SDK_ROOT/cmdline-tools"
-
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             echo "Downloading Android command-line tools..."
@@ -70,37 +69,31 @@ jobs:
             mv /tmp/cmdline-tools-extract/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
             rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
           fi
-
           chmod +x "$SDKMANAGER"
           SDKMANAGER_BIN="$(dirname "$SDKMANAGER")"
-
           {
             echo "ANDROID_HOME=$SDK_ROOT"
             echo "ANDROID_SDK_ROOT=$SDK_ROOT"
           } >> "$GITHUB_ENV"
-
           {
             echo "$SDK_ROOT/platform-tools"
             echo "$SDKMANAGER_BIN"
-            echo "$SDK_ROOT/build-tools/35.0.0"
+            echo "$SDK_ROOT/build-tools/36.0.0"
           } >> "$GITHUB_PATH"
-
-          export PATH="$SDK_ROOT/platform-tools:$SDKMANAGER_BIN:$SDK_ROOT/build-tools/35.0.0:$PATH"
-
+          export PATH="$SDK_ROOT/platform-tools:$SDKMANAGER_BIN:$SDK_ROOT/build-tools/36.0.0:$PATH"
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
           set -o pipefail
-
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37" || \
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37.0"
 
       - name: Build Debug APK
         shell: bash
         run: |
           set -euo pipefail
-
           SEARCH_ROOT="${PROJECT_DIR:-.}"
           WORKDIR="$SEARCH_ROOT"
-
           if [ ! -f "$WORKDIR/settings.gradle.kts" ] && [ ! -f "$WORKDIR/settings.gradle" ]; then
             FOUND_DIR="$(find "$SEARCH_ROOT" -maxdepth 5 \( -name settings.gradle.kts -o -name settings.gradle \) -exec dirname {} \; | head -n 1 || true)"
             if [ -z "$FOUND_DIR" ]; then
@@ -110,22 +103,13 @@ jobs:
             fi
             WORKDIR="$FOUND_DIR"
           fi
-
           printf 'sdk.dir=%s\n' "$HOME/Android/Sdk" > "$WORKDIR/local.properties"
-
           cd "$WORKDIR"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleDebug --no-daemon --stacktrace
           else
-            echo "gradlew missing — generating wrapper or building with gradle..."
-            gradle wrapper --no-daemon || true
-            if [ -f "./gradlew" ]; then
-              chmod +x ./gradlew
-              ./gradlew assembleDebug --no-daemon
-            else
-              gradle assembleDebug --no-daemon
-            fi
+            gradle assembleDebug --no-daemon --stacktrace
           fi
 
       - name: Upload APK
@@ -133,3 +117,4 @@ jobs:
         with:
           name: app-debug
           path: "**/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error
